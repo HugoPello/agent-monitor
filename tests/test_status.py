@@ -133,6 +133,61 @@ class TestStale:
         assert status_of(*events, now=now) == AgentStatus.RUNNING_TOOL
 
 
+class TestExpiry:
+    """A session silent past ``ended_after`` counts as ended (no SessionEnd needed)."""
+
+    ENDED_AFTER = timedelta(hours=2)
+
+    def result(self, *events: StoredEvent, now: datetime):
+        return compute_status(list(events), now, STALE_AFTER, self.ENDED_AFTER)
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            ev("Stop"),  # idle / finished
+            ev("UserPromptSubmit"),  # would be stale
+            ev("PreToolUse", tool_name="Bash"),  # would be stale
+            ev("Notification", notification_type="permission_prompt"),
+        ],
+    )
+    def test_long_silence_ends_any_session(self, event: StoredEvent) -> None:
+        result = self.result(event, now=T0 + self.ENDED_AFTER + timedelta(seconds=1))
+
+        assert result.status == AgentStatus.ENDED
+        assert result.activity == Activity.ENDED
+        assert result.current_tool is None
+
+    def test_exactly_at_threshold_is_not_ended(self) -> None:
+        assert self.result(ev("Stop"), now=T0 + self.ENDED_AFTER).status == AgentStatus.IDLE
+
+    def test_disabled_by_default(self) -> None:
+        assert status_of(ev("Stop"), now=T0 + timedelta(days=30)) == AgentStatus.IDLE
+
+    def test_subagent_activity_keeps_session_alive(self) -> None:
+        events = [
+            ev("PreToolUse", tool_name="Agent"),
+            ev("PreToolUse", at=timedelta(hours=2), agent_id="a1", tool_name="Read"),
+        ]
+
+        result = self.result(*events, now=T0 + timedelta(hours=3))
+
+        assert result.status == AgentStatus.STALE  # silent 1 h: stale, not ended
+
+    def test_expired_session_has_no_running_subagents(self) -> None:
+        events = [
+            ev("PreToolUse", tool_name="Agent"),
+            ev("SubagentStart", agent_id="a1", agent_type="Explore"),
+        ]
+        now = T0 + self.ENDED_AFTER + timedelta(seconds=1)
+
+        summary = build_summary("s1", events, now, STALE_AFTER, self.ENDED_AFTER)
+
+        assert summary.status == AgentStatus.ENDED
+        [sub] = summary.subagents
+        assert sub.status == SubagentStatus.DONE
+        assert sub.activity == Activity.ENDED
+
+
 class TestActivityFor:
     @pytest.mark.parametrize(
         ("tool", "expected"),

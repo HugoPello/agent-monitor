@@ -16,6 +16,8 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "PORT",
         "DB_PATH",
         "STALE_AFTER_SECONDS",
+        "ENDED_AFTER_SECONDS",
+        "HIDE_AFTER_SECONDS",
         "T3_ENABLED",
         "T3_DB_PATH",
         "T3_POLL_INTERVAL_SECONDS",
@@ -31,6 +33,8 @@ def test_defaults() -> None:
     assert settings.port == 8765
     assert settings.db_path == Path("data/agent_monitor.db")
     assert settings.stale_after_seconds == 600
+    assert settings.ended_after_seconds == 7200
+    assert settings.hide_after_seconds == 86400
     assert settings.t3_enabled is True
     assert settings.t3_db_path == Path("~/.t3/userdata/statev2.sqlite")
     assert settings.t3_poll_interval_seconds == 0.5

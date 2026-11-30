@@ -199,8 +199,22 @@ def _latest_status(
     return StatusResult(AgentStatus.UNKNOWN)
 
 
+def is_expired(last_seen: datetime, now: datetime, ended_after: timedelta | None) -> bool:
+    """Whether a session silent since ``last_seen`` should count as ended.
+
+    ``SessionEnd`` is not guaranteed: closing a terminal, a crash or a source
+    that never sends it (T3 Code) leaves a session "idle" or "stale" forever.
+    Long silence is the only signal left, so past ``ended_after`` we assume
+    the session is gone. ``None`` disables the rule.
+    """
+    return ended_after is not None and now - last_seen > ended_after
+
+
 def compute_status(
-    events: Sequence[StoredEvent], now: datetime, stale_after: timedelta
+    events: Sequence[StoredEvent],
+    now: datetime,
+    stale_after: timedelta,
+    ended_after: timedelta | None = None,
 ) -> StatusResult:
     """Current status of a session, given its events oldest first."""
     if not events:
@@ -209,8 +223,11 @@ def compute_status(
     main_events = [e for e in events if e.agent_id is None]  # see module docstring
     # Any activity (subagents included) proves the session is alive.
     last_seen = max(e.received_at for e in events)
+    finished = turn_finished(main_events)
+    if is_expired(last_seen, now, ended_after):
+        return StatusResult(AgentStatus.ENDED, turn_finished=finished)
     result = _latest_status(main_events, status_from_event, last_seen, now, stale_after)
-    return replace(result, turn_finished=turn_finished(main_events))
+    return replace(result, turn_finished=finished)
 
 
 def _latest_str(events: Sequence[StoredEvent], key: str) -> str | None:
@@ -235,12 +252,19 @@ class SubagentSummary(BaseModel):
 
 
 def _summarize_subagent(
-    agent_id: str, own_events: Sequence[StoredEvent], now: datetime, stale_after: timedelta
+    agent_id: str,
+    own_events: Sequence[StoredEvent],
+    now: datetime,
+    stale_after: timedelta,
+    session_ended: bool = False,
 ) -> SubagentSummary:
-    """Summary of one subagent from its own events (non-empty, oldest first)."""
+    """Summary of one subagent from its own events (non-empty, oldest first).
+
+    ``session_ended``: the session expired, so nothing in it is still running.
+    """
     last_seen = max(e.received_at for e in own_events)
     done = any(e.hook_event_name == "SubagentStop" for e in own_events)
-    if done:
+    if done or session_ended:
         activity = Activity.ENDED
     else:
         result = _latest_status(own_events, subagent_status_from_event, last_seen, now, stale_after)
@@ -251,7 +275,9 @@ def _summarize_subagent(
     return SubagentSummary(
         agent_id=agent_id,
         agent_type=agent_type,
-        status=SubagentStatus.DONE if done else SubagentStatus.RUNNING,
+        # An expired session's unfinished subagent never returned, but it is
+        # not running either; DONE lets the session fold into "At rest".
+        status=SubagentStatus.DONE if done or session_ended else SubagentStatus.RUNNING,
         activity=activity,
         started_at=min(e.received_at for e in own_events),
         last_event_at=last_seen,
@@ -262,7 +288,10 @@ def _summarize_subagent(
 
 
 def compute_subagents(
-    events: Sequence[StoredEvent], now: datetime, stale_after: timedelta
+    events: Sequence[StoredEvent],
+    now: datetime,
+    stale_after: timedelta,
+    session_ended: bool = False,
 ) -> list[SubagentSummary]:
     """Subagents seen in a session, in the order they first appeared.
 
@@ -275,7 +304,8 @@ def compute_subagents(
         if event.agent_id is not None:
             by_agent.setdefault(event.agent_id, []).append(event)
     return [
-        _summarize_subagent(agent_id, own, now, stale_after) for agent_id, own in by_agent.items()
+        _summarize_subagent(agent_id, own, now, stale_after, session_ended)
+        for agent_id, own in by_agent.items()
     ]
 
 
@@ -360,10 +390,13 @@ def build_summary(
     events: Sequence[StoredEvent],
     now: datetime,
     stale_after: timedelta,
+    ended_after: timedelta | None = None,
 ) -> AgentSummary:
     """Summarise a session. ``events`` must be non-empty, oldest first."""
     main_events = [e for e in events if e.agent_id is None]
-    result = compute_status(events, now, stale_after)
+    result = compute_status(events, now, stale_after, ended_after)
+    last_seen = max(e.received_at for e in events)
+    expired = is_expired(last_seen, now, ended_after)
     # Most recent cwd wins: it can change during a session (CwdChanged).
     cwd = next((e.payload["cwd"] for e in reversed(events) if e.payload.get("cwd")), None)
     failures = compute_failures(events)
@@ -374,9 +407,9 @@ def build_summary(
         current_tool=result.current_tool,
         cwd=cwd,
         started_at=events[0].received_at,
-        last_event_at=max(e.received_at for e in events),
+        last_event_at=last_seen,
         event_count=len(events),
-        subagents=compute_subagents(events, now, stale_after),
+        subagents=compute_subagents(events, now, stale_after, session_ended=expired),
         waiting_reason=waiting_reason(events, result.status),
         failed_steps=failures.count,
         last_failure_at=failures.last_at,
