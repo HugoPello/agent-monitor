@@ -774,7 +774,7 @@ button {
 }
 
 .node:is([data-activity="finished"], [data-state="done"]) .face-happy,
-.node:is([data-activity="stale"], [data-activity="ended"]) .face-closed {
+.node:is([data-activity="stale"], [data-activity="ended"]):not([data-state="done"]) .face-closed {
   opacity: 1;
 }
 
@@ -1272,7 +1272,7 @@ body:has(.timeline:modal) {
   animation: hop 0.7s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.turn.is-celebrating .turn-time {
+.turn-time.is-celebrating {
   animation: settle 0.8s cubic-bezier(0.16, 1, 0.3, 1);
 }
 

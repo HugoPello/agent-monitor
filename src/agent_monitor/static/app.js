@@ -206,6 +206,7 @@ function relativeTime(iso, now = Date.now()) {
 
 /** "42s", "4m 05s", "1h 07m": how long a turn has been going. */
 function formatDuration(ms) {
+  if (!Number.isFinite(ms)) return ""; // a malformed timestamp: say nothing
   const seconds = Math.max(0, Math.floor(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
@@ -220,14 +221,25 @@ function shortPath(path) {
 }
 
 /**
+ * Whether a detail is a file path worth shortening. Only clear path shapes:
+ * absolute ("/a", "C:\a", "\\server"), home or relative ("~/a", "./a"), or a
+ * bare "dir/file.ext". Spaces are fine in the first group; URLs and search
+ * patterns ("\bfoo\b", "src/**\/*.py") are left alone.
+ */
+function looksLikePath(detail) {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(detail)) return false; // a URL
+  if (/^([a-z]:[\\/]|\\\\|\/|~[\\/]|\.\.?[\\/])/i.test(detail)) return true;
+  return /^[\w.-]+(\/[\w.-]+)+$/.test(detail);
+}
+
+/**
  * The bubble's text for a tool's `detail`: commands read like a prompt,
  * paths keep only their tail (the full value goes in the tooltip).
  */
 function bubbleText(detail, activity) {
   if (!detail) return "";
   if (activity === "running") return `$ ${detail}`;
-  const isPath = !/\s/.test(detail) && /[\\/]/.test(detail) && !/^[a-z]+:\/\//i.test(detail);
-  return isPath ? shortPath(detail) : detail;
+  return looksLikePath(detail) ? shortPath(detail) : detail;
 }
 
 // Turn counters, in the order they read: "3 files · 12 commands".
@@ -255,7 +267,7 @@ function turnDuration(turn, now = Date.now()) {
  */
 function turnRecap(turn) {
   if (!turn?.started_at || !turn.ended_at) return [];
-  const parts = [turnDuration(turn)];
+  const parts = [turnDuration(turn)].filter(Boolean);
   for (const count of TURN_COUNTS) {
     if (count.key === "subagents") continue;
     const value = turn[count.key];
@@ -523,7 +535,7 @@ const CUES = {
   ],
 };
 
-const sound = { enabled: false, context: null, lastAt: 0 };
+const sound = { enabled: false, context: null, lastAt: -Infinity };
 
 function readSoundPreference() {
   try {
@@ -541,20 +553,25 @@ function writeSoundPreference(enabled) {
   }
 }
 
-/** The audio context, created on first use (browsers need a user gesture). */
-function audioContext() {
+/**
+ * Create or wake the audio context. Only call it from a user gesture:
+ * browsers keep audio suspended until one.
+ */
+function unlockAudio() {
   if (!sound.context && window.AudioContext) sound.context = new AudioContext();
-  if (sound.context?.state === "suspended") sound.context.resume();
-  return sound.context;
+  if (sound.context?.state === "suspended") return sound.context.resume();
+  return Promise.resolve();
 }
 
 function playCue(name) {
   if (!sound.enabled) return;
+  // Not unlocked yet: skip the cue. Scheduling it on a suspended context
+  // would queue it, and every queued cue would sound at once on unlock.
+  const context = sound.context;
+  if (context?.state !== "running") return;
   const now = performance.now();
   if (now - sound.lastAt < SOUND_GAP_MS) return; // a burst of events: one cue
   sound.lastAt = now;
-  const context = audioContext();
-  if (!context) return;
   for (const [frequency, start] of CUES[name]) {
     const at = context.currentTime + start;
     const osc = context.createOscillator();
@@ -715,18 +732,41 @@ function createSubNode(stage, animate) {
   };
 }
 
-/** Run a one-shot CSS animation by adding a class, and clean up after it. */
-function playOnce(element, className, then) {
-  element.classList.remove(className);
+const pendingAnimations = new WeakMap(); // element -> { stop, className } still playing
+
+/**
+ * Run a one-shot CSS animation by adding a class, and clean up after it.
+ *
+ * `animated` is the element the keyframes actually run on, when the class
+ * goes on a parent (a new flow's class is on the group, its draw-in runs on
+ * the track). Animation events bubble, so only that element's count: the
+ * face's endless blinks never end anything.
+ *
+ * One one-shot animation per element at a time: a new one replaces the one
+ * still playing, so handlers don't pile up and an old class can't restart
+ * its animation later. A cancelled animation (its element was hidden, or
+ * motion was reduced mid-way) cleans up too, without running `then`.
+ */
+function playOnce(element, className, then, animated = element) {
+  pendingAnimations.get(element)?.stop();
   void element.getBoundingClientRect(); // restart it if it was already playing
-  // animationend bubbles: ignore the ones from children (the face's eyes).
-  const done = (e) => {
-    if (e.target !== element) return;
-    element.removeEventListener("animationend", done);
+  const stop = () => {
+    animated.removeEventListener("animationend", onEnd);
+    animated.removeEventListener("animationcancel", onCancel);
+    pendingAnimations.delete(element);
     element.classList.remove(className);
+  };
+  const onEnd = (e) => {
+    if (e.target !== animated) return;
+    stop();
     then?.();
   };
-  element.addEventListener("animationend", done);
+  const onCancel = (e) => {
+    if (e.target === animated) stop();
+  };
+  pendingAnimations.set(element, { stop, className });
+  animated.addEventListener("animationend", onEnd);
+  animated.addEventListener("animationcancel", onCancel);
   element.classList.add(className);
 }
 
@@ -835,7 +875,7 @@ function celebrate(stage) {
   stage.lingerTimer = setTimeout(() => renderAgents(), LINGER_MS + 50);
   if (!reducedMotion.matches) {
     playOnce(stage.main, "is-celebrating");
-    playOnce(stage.turn.strip, "is-celebrating");
+    playOnce(stage.turn.clockValue, "is-celebrating");
   }
 }
 
@@ -852,20 +892,30 @@ function playMoments(stage, agent) {
   }
   if (agent.failed_steps > stage.failedSteps) {
     playCue("failure");
-    // The main agent flinches only for its own failures; a subagent's failure
-    // flinches the subagent (see updateSubNode).
-    if (!agent.last_failure_agent) flinch(stage.main);
+    // A subagent's failure flinches the subagent (see updateSubNode); the
+    // main agent flinches only when none of them failed.
+    const subFailed = agent.subagents.some(
+      (sub) => sub.failed_steps > (stage.subs.get(sub.agent_id)?.failedSteps ?? 0),
+    );
+    if (!subFailed) flinch(stage.main);
   }
 }
 
-function updateStage(stage, agent, animate) {
+function updateStage(stage, agent, liveChange) {
+  // A stage seen for the first time paints its state directly, even from
+  // the stream (an event can beat the first /agents load): its failures,
+  // counters and bubble are not news, so nothing animates or sounds.
+  const animate = liveChange && stage.activity !== null;
   const selected = agent.session_id === state.selected;
   const project = projectName(agent.cwd);
   if (animate && agent.activity !== stage.activity && ANNOUNCEMENTS[agent.activity]) {
     announce(ANNOUNCEMENTS[agent.activity](project));
   }
   if (animate) playMoments(stage, agent);
-  if (agent.activity !== "finished") stage.lingerUntil = 0; // a new turn started
+  if (agent.activity !== "finished") {
+    stage.lingerUntil = 0; // a new turn started: no moment to finish
+    clearTimeout(stage.lingerTimer);
+  }
   stage.activity = agent.activity;
   if (animate && agent.failed_steps > stage.failedSteps) {
     announce(`${project}: ${failureText(agent)}`);
@@ -912,6 +962,13 @@ function updateStage(stage, agent, animate) {
   stage.flow.classList.toggle("has-subagents", agent.subagents.length > 0);
 }
 
+/** Stop everything a stage left running before it is dropped. */
+function disposeStage(stage) {
+  clearTimeout(stage.lingerTimer);
+  for (const entry of stage.subs.values()) clearTimeout(entry.fadeTimer);
+  resizeObserver.unobserve(stage.flow);
+}
+
 /** Point the connectors at where the nodes are now. */
 function drawLinks(stage) {
   const box = stage.flow.getBoundingClientRect();
@@ -935,7 +992,7 @@ function drawLinks(stage) {
     entry.group.style.setProperty("--len", `${entry.track.getTotalLength()}px`);
     if (entry.drawIn) {
       entry.drawIn = false; // only now: the draw-in animation needs the path length
-      playOnce(entry.group, "is-new");
+      playOnce(entry.group, "is-new", null, entry.track); // draw runs on the track
     }
   }
 }
@@ -964,8 +1021,11 @@ function syncList(list, items) {
 function renderAgents(animate = false) {
   const agents = [...state.agents.values()].sort(byStageOrder);
   // Sessions the server stopped listing (silent too long): forget their nodes.
-  for (const sessionId of state.stages.keys()) {
-    if (!state.agents.has(sessionId)) state.stages.delete(sessionId);
+  for (const [sessionId, stage] of state.stages) {
+    if (!state.agents.has(sessionId)) {
+      disposeStage(stage);
+      state.stages.delete(sessionId);
+    }
   }
   for (const agent of agents) {
     if (!state.stages.has(agent.session_id)) {
@@ -1291,16 +1351,18 @@ dom.soundToggle.addEventListener("click", () => {
   setSound(enabled);
   writeSoundPreference(enabled);
   if (enabled) {
-    audioContext(); // this click is the gesture that unlocks audio
-    sound.lastAt = 0;
-    playCue("finished"); // so you hear what "on" sounds like
+    // This click is the gesture that unlocks audio; then preview "on".
+    unlockAudio().then(() => {
+      sound.lastAt = -Infinity;
+      playCue("finished");
+    });
   }
 });
 
 // Remembered as on: audio still needs a gesture, so unlock it on the first one.
 setSound(readSoundPreference());
 for (const type of ["pointerdown", "keydown"]) {
-  document.addEventListener(type, () => sound.enabled && audioContext(), { once: true });
+  document.addEventListener(type, () => sound.enabled && unlockAudio(), { once: true });
 }
 
 connectStream();
