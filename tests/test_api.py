@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,8 @@ from fastapi.testclient import TestClient
 
 from agent_monitor.api import create_app
 from agent_monitor.config import Settings
+from agent_monitor.models import HookEvent
+from agent_monitor.storage import EventStore
 
 
 @pytest.fixture
@@ -163,6 +166,37 @@ class TestListAgents:
 
         assert ids == ["new", "old"]
 
+    def test_hides_long_silent_sessions_unless_all(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "events.db"
+        settings = Settings(
+            _env_file=None, db_path=db_path, t3_enabled=False, hide_after_seconds=3600
+        )
+        client = TestClient(create_app(settings))
+        old = datetime.now(UTC) - timedelta(hours=2)
+        EventStore(db_path).add(HookEvent(session_id="old", hook_event_name="Stop"), old)
+        post(client, "new", "SessionStart")
+
+        visible = [a["session_id"] for a in client.get("/agents").json()]
+        everything = client.get("/agents", params={"all": "true"}).json()
+
+        assert visible == ["new"]
+        assert [a["session_id"] for a in everything] == ["new", "old"]
+        assert everything[1]["status"] == "ended"  # silent past ended_after_seconds too
+
+    def test_live_detail_and_turn_stats(self, client: TestClient) -> None:
+        post(client, "s1", "UserPromptSubmit", prompt="fix it")
+        post(client, "s1", "PreToolUse", tool_name="Edit", tool_input={"file_path": "/p/a.py"})
+        post(client, "s1", "PostToolUse", tool_name="Edit", tool_input={"file_path": "/p/a.py"})
+        post(client, "s1", "PreToolUse", tool_name="Bash", tool_input={"command": "pytest -q"})
+
+        [agent] = client.get("/agents").json()
+
+        assert agent["detail"] == "pytest -q"
+        assert agent["turn"]["files"] == 1
+        assert agent["turn"]["commands"] == 0  # still running
+        assert agent["turn"]["started_at"] is not None
+        assert agent["turn"]["ended_at"] is None
+
     def test_includes_subagents(self, client: TestClient) -> None:
         post(client, "s1", "PreToolUse", tool_name="Agent")
         post(client, "s1", "SubagentStart", agent_id="a1", agent_type="Explore")
@@ -183,6 +217,7 @@ class TestListAgents:
                 "failed_steps": 0,
                 "provider": None,
                 "model": None,
+                "detail": None,
             }
         ]
         assert agent["provider"] is None

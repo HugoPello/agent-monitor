@@ -128,7 +128,19 @@ Panels 12px, nodes 10px, controls 7px, small tags (failure badge, agent tag, key
 The top bar's attention summary: round, outlined in their colour family, uppercase monospace, hidden at zero. Each is a button that jumps to the next matching session.
 
 ### Cards / Containers
-Live stages are panels with a header (name, optional neutral `.provider-tag` badge, id, time, Details), an optional `.stage-title` line, an optional note line, and the flow (nodes carry an optional muted `.node-model` line). Rest rows are single lines with a coloured dot and the optional `.provider-tag`.
+Live stages are panels with a header (name, optional neutral `.provider-tag` badge, id, time, Details), an optional `.stage-title` line, an optional note line, the turn strip, and the flow. Nodes are a small grid: the face, then kind / activity / optional muted `.node-model`, then the bubble across the bottom. Rest rows are single lines with a coloured dot, the optional `.provider-tag`, and a recap of the finished turn ("Finished · 4m 12s · 6 files").
+
+### Faces
+Each node carries a small visor (authored SVG, 30px; 24px on subagents, hidden on narrow subagent nodes) in the activity colour. Every expression is drawn once and CSS shows the right one: eyes scan while researching, look down while coding, look towards the subagents while delegating, narrow while running, widen and look up while waiting; a smile when finished or done, shut eyes when ended, dozing (shut eyes and a drifting "z") when stale, crossed eyes during a failure flinch. Open eyes blink every few seconds. The face moves, the frame does not. Under reduced motion the expressions and gaze stay, the movement goes.
+
+### Bubble
+Under the face, a speech bubble with what the running tool works on (the server's `detail`): `$ command` while running, the last two parts of a path while coding or reading, the search, URL or task otherwise. Monospace, one line, the full value in the tooltip. A new value seen live is typed out (stepped clip, at most 48 steps). It is the target, never the tool name: the activity word already names the kind of tool.
+
+### Turn strip
+A data line between the notes and the flow: "TURN 4m 12s · 6 files · 12 commands · 3 searches · 2 subagents". The clock ticks every second in cyan and becomes "DONE IN" in green when the turn ends; zero counters are hidden; a counter that goes up live drops in.
+
+### Sound toggle
+A quiet outlined icon button in the top bar, off by default and remembered per browser. When on, short synthesised cues mark the moments that matter: rising when a turn finishes, two equal notes when a session needs you, falling when a step fails. At most one cue per 400 ms.
 
 ### Navigation
 No navigation beyond the chips and keyboard shortcuts: w next waiting, f next failure, j/k move, Esc closes details.
@@ -136,14 +148,19 @@ No navigation beyond the chips and keyboard shortcuts: w next waiting, f next fa
 ### Flow (signature component)
 Each subagent has a flow from the main node: a faint track, dashes streaming towards the subagent while it runs, and two packets of light travelling along the same curve (CSS offset-path). A new flow draws itself; a finished one returns one green packet to the main node, which acknowledges it with a brief ring. Stale flows are red and dashed, with no stream. All of it stops under `prefers-reduced-motion`, leaving a dashed static flow.
 
+### Moments
+Only for changes seen live. A finished turn lingers on its stage for five seconds before folding into "At rest": a green ring spreads from the main node, its face hops and smiles, and the clock settles into "DONE IN". A failed step makes the node that failed flinch once (a short horizontal shake) with crossed eyes; its words stay in the badge and the note.
+
 ## Do's and Don'ts
 ### Do:
-- Keep "Waiting for you" the only element that pulses.
+- Keep "Waiting for you" the only element that pulses (blinks, scans and dozing are the face's, not the frame's).
+- Show what an agent works on (the file, the command, the search) in its bubble.
 - Show only what hook events prove: who delegated to whom, and when it finished.
 - Put a failure on the node that failed, in words.
 
 ### Don't:
 - Don't add a second accent or a decorative glow; light means state.
-- Don't show tool names on nodes; they live in the timeline.
+- Don't show tool names on nodes; they live in the timeline. The bubble shows the target, not the tool.
+- Don't play sound unless the person turned it on.
 - Don't animate on load or refresh: only changes seen live animate.
 - Don't use colour as the only signal, or fade text to show that something is finished.

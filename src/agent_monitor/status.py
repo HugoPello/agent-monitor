@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agent_monitor.models import StoredEvent
 
@@ -127,6 +127,43 @@ def activity_for(
     return _STATUS_ACTIVITY[status]
 
 
+# Fields of a tool's input that best say what it is working on, in order.
+# Names come from Claude Code's tool inputs (NotebookEdit uses notebook_path);
+# T3 Code inputs are mostly normalised to the same names, but a raw command
+# execution can still carry PowerShell's CommandLine.
+_DETAIL_KEYS = (
+    "command",
+    "CommandLine",
+    "file_path",
+    "notebook_path",
+    "pattern",
+    "url",
+    "query",
+    "path",
+    "description",
+    "prompt",
+)
+DETAIL_MAX_LENGTH = 200
+
+
+def tool_detail(tool_input: object) -> str | None:
+    """What a tool call works on (a file, a command, a search), on one line.
+
+    Shown on the dashboard while the tool runs. It is the raw input, so it
+    can contain secrets; the server only listens on 127.0.0.1 for this reason.
+    """
+    if not isinstance(tool_input, dict):
+        return None
+    for key in _DETAIL_KEYS:
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            flat = " ".join(value.split())
+            if len(flat) > DETAIL_MAX_LENGTH:
+                flat = flat[: DETAIL_MAX_LENGTH - 1] + "…"
+            return flat
+    return None
+
+
 # Events that open or close a turn of the conversation.
 _TURN_BOUNDARIES = {"SessionStart", "UserPromptSubmit", "Stop"}
 
@@ -149,6 +186,7 @@ class StatusResult:
     status: AgentStatus
     current_tool: str | None = None
     turn_finished: bool = False
+    detail: str | None = None  # what the running (or stuck) tool works on
 
     @property
     def activity(self) -> Activity:
@@ -191,16 +229,33 @@ def _latest_status(
         if status is None:
             continue  # an event we don't interpret: look further back
 
-        current_tool = event.tool_name if status is AgentStatus.RUNNING_TOOL else None
+        running = status is AgentStatus.RUNNING_TOOL
+        current_tool = event.tool_name if running else None
+        detail = tool_detail(event.payload.get("tool_input")) if running else None
         if status in _ACTIVE and now - last_seen > stale_after:
-            return StatusResult(AgentStatus.STALE, current_tool)
-        return StatusResult(status, current_tool)
+            # Keep the detail: "stuck on pytest" is the useful part of stale.
+            return StatusResult(AgentStatus.STALE, current_tool, detail=detail)
+        return StatusResult(status, current_tool, detail=detail)
 
     return StatusResult(AgentStatus.UNKNOWN)
 
 
+def is_expired(last_seen: datetime, now: datetime, ended_after: timedelta | None) -> bool:
+    """Whether a session silent since ``last_seen`` should count as ended.
+
+    ``SessionEnd`` is not guaranteed: closing a terminal, a crash or a source
+    that never sends it (T3 Code) leaves a session "idle" or "stale" forever.
+    Long silence is the only signal left, so past ``ended_after`` we assume
+    the session is gone. ``None`` disables the rule.
+    """
+    return ended_after is not None and now - last_seen > ended_after
+
+
 def compute_status(
-    events: Sequence[StoredEvent], now: datetime, stale_after: timedelta
+    events: Sequence[StoredEvent],
+    now: datetime,
+    stale_after: timedelta,
+    ended_after: timedelta | None = None,
 ) -> StatusResult:
     """Current status of a session, given its events oldest first."""
     if not events:
@@ -209,8 +264,11 @@ def compute_status(
     main_events = [e for e in events if e.agent_id is None]  # see module docstring
     # Any activity (subagents included) proves the session is alive.
     last_seen = max(e.received_at for e in events)
+    finished = turn_finished(main_events)
+    if is_expired(last_seen, now, ended_after):
+        return StatusResult(AgentStatus.ENDED, turn_finished=finished)
     result = _latest_status(main_events, status_from_event, last_seen, now, stale_after)
-    return replace(result, turn_finished=turn_finished(main_events))
+    return replace(result, turn_finished=finished)
 
 
 def _latest_str(events: Sequence[StoredEvent], key: str) -> str | None:
@@ -232,37 +290,53 @@ class SubagentSummary(BaseModel):
     failed_steps: int  # failed tool calls by this subagent (it lives within one turn)
     provider: str | None = None
     model: str | None = None
+    detail: str | None = None  # what its running tool works on
 
 
 def _summarize_subagent(
-    agent_id: str, own_events: Sequence[StoredEvent], now: datetime, stale_after: timedelta
+    agent_id: str,
+    own_events: Sequence[StoredEvent],
+    now: datetime,
+    stale_after: timedelta,
+    session_ended: bool = False,
 ) -> SubagentSummary:
-    """Summary of one subagent from its own events (non-empty, oldest first)."""
+    """Summary of one subagent from its own events (non-empty, oldest first).
+
+    ``session_ended``: the session expired, so nothing in it is still running.
+    """
     last_seen = max(e.received_at for e in own_events)
     done = any(e.hook_event_name == "SubagentStop" for e in own_events)
-    if done:
+    detail = None
+    if done or session_ended:
         activity = Activity.ENDED
     else:
         result = _latest_status(own_events, subagent_status_from_event, last_seen, now, stale_after)
         activity = result.activity
+        detail = result.detail
     agent_type = next(
         (e.payload["agent_type"] for e in own_events if e.payload.get("agent_type")), None
     )
     return SubagentSummary(
         agent_id=agent_id,
         agent_type=agent_type,
-        status=SubagentStatus.DONE if done else SubagentStatus.RUNNING,
+        # An expired session's unfinished subagent never returned, but it is
+        # not running either; DONE lets the session fold into "At rest".
+        status=SubagentStatus.DONE if done or session_ended else SubagentStatus.RUNNING,
         activity=activity,
         started_at=min(e.received_at for e in own_events),
         last_event_at=last_seen,
         failed_steps=sum(e.hook_event_name == "PostToolUseFailure" for e in own_events),
         provider=_latest_str(own_events, "provider"),
         model=_latest_str(own_events, "model"),
+        detail=detail,
     )
 
 
 def compute_subagents(
-    events: Sequence[StoredEvent], now: datetime, stale_after: timedelta
+    events: Sequence[StoredEvent],
+    now: datetime,
+    stale_after: timedelta,
+    session_ended: bool = False,
 ) -> list[SubagentSummary]:
     """Subagents seen in a session, in the order they first appeared.
 
@@ -276,7 +350,7 @@ def compute_subagents(
         if event.agent_id is not None:
             by_agent.setdefault(event.agent_id, []).append(event)
     return [
-        _summarize_subagent(agent_id, own, now, stale_after)
+        _summarize_subagent(agent_id, own, now, stale_after, session_ended)
         for agent_id, own in by_agent.items()
         if not _is_internal_helper(own)
     ]
@@ -335,6 +409,77 @@ def compute_failures(events: Sequence[StoredEvent]) -> Failures:
     )
 
 
+class TurnStats(BaseModel):
+    """What the current turn has done so far, subagents included.
+
+    Counted from finished tool calls, grouped with the same table as the
+    activity: "files" are what the coding tools changed (successful calls
+    only: a failed edit changed nothing), "commands" what the shell tools ran
+    and "searches" what the reading tools looked at (failed ones included:
+    they still ran).
+    """
+
+    started_at: datetime | None = None  # the prompt that opened the turn, if seen
+    ended_at: datetime | None = None  # the main agent's Stop (or SessionEnd)
+    files: int = 0  # distinct files edited or written
+    commands: int = 0
+    searches: int = 0  # reads, searches and fetches
+    subagents: int = 0
+
+
+_TOOL_DONE = {"PostToolUse", "PostToolUseFailure"}
+_TOOL_EVENTS = {"PreToolUse", *_TOOL_DONE}
+
+
+def _edited_path(event: StoredEvent) -> str:
+    """The file a coding tool changed, or a key unique to the call if unknown."""
+    tool_input = event.payload.get("tool_input")
+    if isinstance(tool_input, dict):
+        for key in ("file_path", "notebook_path"):
+            value = tool_input.get(key)
+            if isinstance(value, str) and value:
+                return value
+    return f"#{event.id}"  # no path (some T3 Code file changes): count the call
+
+
+def compute_turn_stats(events: Sequence[StoredEvent]) -> TurnStats:
+    """Counters for the main agent's latest turn (see ``current_turn``).
+
+    Without a prompt (the monitor started mid-session, or a source that sends
+    none) the counts still cover everything seen, but there is no start time.
+    """
+    turn = current_turn(events)
+    opener = turn[0] if turn else None
+    stats = TurnStats()
+    if opener and opener.hook_event_name == "UserPromptSubmit" and opener.agent_id is None:
+        stats.started_at = opener.received_at
+
+    files: set[str] = set()
+    subagents: set[str] = set()
+    for event in turn:
+        name = event.hook_event_name
+        if event.agent_id:
+            subagents.add(event.agent_id)
+        elif name == "Stop" or (name == "SessionEnd" and stats.ended_at is None):
+            stats.ended_at = event.received_at
+        elif name in _TOOL_EVENTS:
+            # A Stop hook can block the stop: the main agent then keeps going.
+            stats.ended_at = None
+        if name not in _TOOL_DONE:
+            continue
+        kind = TOOL_ACTIVITY.get(event.tool_name or "")
+        if kind is Activity.CODING:
+            if name == "PostToolUse":  # a failed edit changed nothing
+                files.add(_edited_path(event))
+        elif kind is Activity.RUNNING:
+            stats.commands += 1
+        elif kind is Activity.RESEARCHING:
+            stats.searches += 1
+    stats.files = len(files)
+    stats.subagents = len(subagents)
+    return stats
+
+
 def waiting_reason(events: Sequence[StoredEvent], status: AgentStatus) -> str | None:
     """What the session is waiting for: the permission prompt's own message.
 
@@ -370,6 +515,8 @@ class AgentSummary(BaseModel):
     provider: str | None = None
     model: str | None = None
     title: str | None = None
+    detail: str | None = None  # what the main agent's running tool works on
+    turn: TurnStats = Field(default_factory=TurnStats)
 
 
 def build_summary(
@@ -377,10 +524,13 @@ def build_summary(
     events: Sequence[StoredEvent],
     now: datetime,
     stale_after: timedelta,
+    ended_after: timedelta | None = None,
 ) -> AgentSummary:
     """Summarise a session. ``events`` must be non-empty, oldest first."""
     main_events = [e for e in events if e.agent_id is None]
-    result = compute_status(events, now, stale_after)
+    result = compute_status(events, now, stale_after, ended_after)
+    last_seen = max(e.received_at for e in events)
+    expired = is_expired(last_seen, now, ended_after)
     # Most recent cwd wins: it can change during a session (CwdChanged).
     cwd = next((e.payload["cwd"] for e in reversed(events) if e.payload.get("cwd")), None)
     failures = compute_failures(events)
@@ -391,9 +541,9 @@ def build_summary(
         current_tool=result.current_tool,
         cwd=cwd,
         started_at=events[0].received_at,
-        last_event_at=max(e.received_at for e in events),
+        last_event_at=last_seen,
         event_count=len(events),
-        subagents=compute_subagents(events, now, stale_after),
+        subagents=compute_subagents(events, now, stale_after, session_ended=expired),
         waiting_reason=waiting_reason(events, result.status),
         failed_steps=failures.count,
         last_failure_at=failures.last_at,
@@ -402,4 +552,6 @@ def build_summary(
         provider=_latest_str(main_events, "provider"),
         model=_latest_str(main_events, "model"),
         title=_latest_str(main_events, "title"),
+        detail=result.detail,
+        turn=compute_turn_stats(events),
     )

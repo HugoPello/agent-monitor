@@ -21,8 +21,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, Header, HTTPException, status
+from fastapi import FastAPI, Header, HTTPException, Query, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -74,11 +75,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store = EventStore(settings.db_path)
     broadcaster = Broadcaster()
     stale_after = timedelta(seconds=settings.stale_after_seconds)
+    ended_after = timedelta(seconds=settings.ended_after_seconds)
+    hide_after = timedelta(seconds=settings.hide_after_seconds)
     reader = T3CodeReader(settings.t3_db_path) if settings.t3_enabled else None
 
     def summarize(session_id: str) -> AgentSummary:
         events = store.events_for_session(session_id)
-        return build_summary(session_id, events, datetime.now(UTC), stale_after)
+        return build_summary(session_id, events, datetime.now(UTC), stale_after, ended_after)
 
     def publish_stored(stored: StoredEvent, agent: AgentSummary) -> None:
         message = StreamMessage(event=stored, agent=agent)
@@ -163,9 +166,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return stored
 
     @app.get("/agents")
-    def list_agents() -> list[AgentSummary]:
-        """Current state of every session, most recently active first."""
-        return [summarize(session_id) for session_id in store.session_ids()]
+    def list_agents(
+        include_all: Annotated[bool, Query(alias="all")] = False,
+    ) -> list[AgentSummary]:
+        """Current state of every session, most recently active first.
+
+        Sessions silent for longer than ``hide_after_seconds`` are left out
+        unless ``?all=true``: they stay in the database, just off the
+        dashboard. Filtered after summarising (not in SQL) so the cutoff
+        compares real datetimes, whatever timezone a source stored.
+        """
+        summaries = [summarize(session_id) for session_id in store.session_ids()]
+        if include_all:
+            return summaries
+        cutoff = datetime.now(UTC) - hide_after
+        return [s for s in summaries if s.last_event_at >= cutoff]
 
     @app.get("/agents/{session_id}/events")
     def agent_events(session_id: str) -> list[StoredEvent]:

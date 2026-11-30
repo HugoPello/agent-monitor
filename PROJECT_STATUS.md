@@ -204,3 +204,26 @@ Contract in `.impeccable/surfaces/`, system documented in `DESIGN.md`.
       is left out of the subagents; its event stays in the timeline
 - [x] Narrow rule, inferred from observed events: a type or any other event
       keeps it; tested both ways and checked against real data
+
+## Fix — Session expiry (`fix/session-expiry`)
+
+- [x] Sessions silent past `ENDED_AFTER_SECONDS` (default 2 h) are `ended`, even without
+      `SessionEnd` (closed terminals, killed processes, T3 Code threads); their unfinished
+      subagents stop counting as running, so they fold into "At rest"
+- [x] `GET /agents` hides sessions silent past `HIDE_AFTER_SECONDS` (default 24 h);
+      `?all=true` lists them all. Events stay in the database
+- [x] Dashboard forgets nodes of sessions the server no longer lists
+- [ ] Later: emit `SessionEnd` from the T3 Code reader when a thread is deleted or archived
+
+## Phase 13 — Live details (`feat/live-details`)
+
+- [x] `detail` on sessions and subagents: what the running tool works on (kept when stale)
+- [x] `turn` stats on sessions: start, end, files changed, commands, searches, subagents
+- [x] Faces: an SVG visor per node whose expression and gaze follow the activity
+- [x] Bubbles with the live detail, typed out when it changes live
+- [x] Turn strip with a ticking clock and counters; recap on rest rows
+- [x] Moments seen live: finished turns linger and celebrate, failed steps flinch
+- [x] Optional synthesised sound cues (off by default, remembered per browser)
+- [x] Reduced motion keeps expressions without movement; narrow screens drop subagent faces
+- [x] Reviewed by Gemini 4 Neon (server and dashboard), findings fixed
+- [ ] Phase 2: an "office" view with walking avatars, as a second view mode

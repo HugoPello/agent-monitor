@@ -30,6 +30,16 @@ result travels back when it finishes. The data is made up, from
 - **Every agent, labelled.** Each node shows its provider and, when known,
   its model (`claude · opus-5-5`, `antigravity · gemini-4-neon`), for
   sessions from Claude Code hooks and from T3 Code alike.
+- **Agents you can watch.** Each agent has a small face that follows its
+  activity (scanning while it researches, looking at its subagents while it
+  delegates, dozing when stale) and a bubble with what it is working on right
+  now: `$ pytest -q`, `static/app.js`, the search it runs.
+- **The turn at a glance:** a running clock and counters for files changed,
+  commands run, searches and subagents. A finished turn stays on screen for
+  a moment ("Done in 4m 12s") before folding away; a failed step makes its
+  node flinch.
+- **Optional sounds** (off by default) when a turn finishes, a session needs
+  you, or a step fails.
 - **Attention first.** Sessions that need you come first, and only
   `Waiting for you` pulses. Chips in the top bar count what is waiting,
   failed, working and finished; click one to jump to it.
@@ -236,6 +246,8 @@ Set these in the environment or in a `.env` file (copy
 | `AGENT_MONITOR_PORT` | `8765` | Port for the API and the dashboard |
 | `AGENT_MONITOR_DB_PATH` | `data/agent_monitor.db` | SQLite database file |
 | `AGENT_MONITOR_STALE_AFTER_SECONDS` | `600` | A working session silent for this long is shown as `Stale` |
+| `AGENT_MONITOR_ENDED_AFTER_SECONDS` | `7200` | Any session silent for this long is shown as `Ended` |
+| `AGENT_MONITOR_HIDE_AFTER_SECONDS` | `86400` | `GET /agents` leaves out sessions silent for this long |
 | `AGENT_MONITOR_T3_ENABLED` | `true` | Enable read-only polling of T3 Code's `statev2.sqlite` |
 | `AGENT_MONITOR_T3_DB_PATH` | `~/.t3/userdata/statev2.sqlite` | Path to T3 Code's SQLite database |
 | `AGENT_MONITOR_T3_POLL_INTERVAL_SECONDS` | `0.5` | Seconds between T3 Code SQLite polls |
@@ -267,9 +279,13 @@ inside its `Agent` tool call.
 | `working` | `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` |
 | `running_tool` | `PreToolUse` (the activity says what kind of tool) |
 | `waiting_input` | a permission-prompt notification |
-| `ended` | `SessionEnd` |
+| `ended` | `SessionEnd`, or no event at all for `ENDED_AFTER_SECONDS` |
 | `stale` | `working` or `running_tool`, but no event for `STALE_AFTER_SECONDS` |
 | `unknown` | no event the monitor knows how to interpret yet |
+
+`SessionEnd` is not guaranteed: closing a terminal or killing the process
+skips it, and T3 Code never sends one. Without the `ENDED_AFTER_SECONDS`
+rule such sessions would stay `idle` or `stale` forever.
 
 Subagents are tracked from `SubagentStart` and `SubagentStop`. Session and
 subagent events share the same `session_id` and differ only by `agent_id`.
@@ -305,6 +321,18 @@ from their own events.
 The table lives in [`TOOL_ACTIVITY`](src/agent_monitor/status.py); extend it
 to classify more tools.
 
+**Live detail.** While a tool runs, the summary's `detail` says what it works
+on: the first non-empty of `command`, `file_path`, `notebook_path`,
+`pattern`, `url`, `query`, `path`, `description` or `prompt` in its input,
+on one line and cut to 200 characters. It is the raw input, so it can
+contain secrets, like the timeline; another reason the server only listens
+on `127.0.0.1`.
+
+**Turn stats** (`turn` in the summary) cover the main agent's latest turn,
+from its prompt to its `Stop`, subagents included: distinct files changed
+by successful coding tools, commands run and searches made (failed ones
+included: they still ran), and subagents started.
+
 **Failed steps** are `PostToolUseFailure` events in the current turn,
 subagents included. They stay visible until the next prompt, even if the
 agent recovered, so a failure you didn't see is not lost.
@@ -316,7 +344,7 @@ Interactive docs are at **http://127.0.0.1:8765/docs**.
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/events` | Receive a hook event (body: the hook's JSON input) |
-| `GET` | `/agents` | Current state of every session, most recent first |
+| `GET` | `/agents` | Current state of recent sessions, most recent first (`?all=true` includes those hidden by `HIDE_AFTER_SECONDS`) |
 | `GET` | `/agents/{session_id}/events` | Event timeline of one session |
 | `GET` | `/stream` | Live feed of new events ([Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events)) |
 | `GET` | `/health` | Liveness check |

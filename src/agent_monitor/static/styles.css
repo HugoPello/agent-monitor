@@ -203,6 +203,42 @@ button {
   background: var(--wait);
 }
 
+/* Sounds: off by default. The waves show only while on. */
+.sound-toggle {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.sound-toggle:hover {
+  color: var(--text);
+}
+
+.sound-toggle[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--busy) 50%, var(--line));
+  color: var(--busy);
+}
+
+.sound-toggle[aria-pressed="true"] .sound-mute,
+.sound-toggle[aria-pressed="false"] .sound-waves {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .sound-toggle {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 /* ---- Layout ------------------------------------------------------------ */
 
 .layout {
@@ -423,20 +459,53 @@ button {
   text-decoration-color: currentColor;
 }
 
+/* What the current turn has done: a running clock and counters. Data, so
+   monospace; the numbers carry the text colour, their nouns stay muted. */
+.turn {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font: 12px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-label {
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.turn-time {
+  display: inline-block; /* so it can move when the turn finishes */
+  color: var(--busy);
+  font-weight: 600;
+}
+
+.turn.is-done .turn-time {
+  color: var(--done);
+}
+
+.count-value {
+  display: inline-block;
+  color: var(--text);
+  font-weight: 600;
+}
+
 /* ---- Flow: main agent -> subagents ------------------------------------- */
 
 .flow {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 12rem);
+  grid-template-columns: minmax(0, 19rem);
   align-items: center;
   margin-top: 14px;
 }
 
 .flow.has-subagents {
   /* The gap between the columns is where the flows run. */
-  grid-template-columns: minmax(0, 11rem) minmax(0, 15rem);
-  column-gap: clamp(48px, 18vw, 300px);
+  grid-template-columns: minmax(0, 15rem) minmax(0, 18rem);
+  column-gap: clamp(48px, 14vw, 240px);
 }
 
 @media (max-width: 700px) {
@@ -460,9 +529,21 @@ button {
 }
 
 @media (max-width: 520px) {
+  /* Narrow subagent nodes keep their words; the face is the first to go. */
+  .node-sub {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "body"
+      "bubble";
+  }
+
+  .node-sub .face {
+    display: none;
+  }
+
   .flow.has-subagents {
-    grid-template-columns: minmax(0, 7.5rem) minmax(0, 1fr);
-    column-gap: 36px;
+    grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr);
+    column-gap: 28px;
   }
 }
 
@@ -477,13 +558,16 @@ button {
 .node {
   position: relative;
   z-index: 1; /* above the flows */
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 2px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "face body"
+    "bubble bubble";
+  align-items: center;
+  gap: 6px 10px;
   min-width: 0;
   min-height: 52px;
-  padding: 7px 14px;
+  padding: 8px 12px;
   border: 1px solid color-mix(in srgb, var(--act) 70%, transparent);
   border-radius: 10px;
   background: var(--node);
@@ -492,6 +576,14 @@ button {
 
 .node-main {
   min-height: 62px;
+}
+
+.node-body {
+  grid-area: body;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 /* Busy nodes glow; they do not move. */
@@ -557,6 +649,195 @@ button {
 /* Finished work recedes through its frame, never its text. */
 .node.is-faded {
   border-color: var(--line);
+}
+
+/* ---- Faces -------------------------------------------------------------
+   A small visor per agent. Every expression is drawn; these rules show the
+   one that fits the node's activity. The face moves, the frame does not:
+   gaze and blinks are small, and all of it stops under reduced motion. */
+
+.face {
+  grid-area: face;
+  width: 30px;
+  height: 30px;
+  overflow: visible;
+  color: var(--act);
+  transition: color 0.4s;
+}
+
+.node-sub .face {
+  width: 24px;
+  height: 24px;
+}
+
+.face-head {
+  fill: color-mix(in srgb, var(--act) 10%, var(--node));
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
+.face-antenna {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.face-bulb,
+.eye {
+  fill: currentColor;
+}
+
+.face-happy,
+.face-closed,
+.face-crossed,
+.face-zz {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+}
+
+.face-zz {
+  stroke-width: 1.4;
+}
+
+.face-eyes,
+.eye {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.face-eyes {
+  transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Open eyes blink now and then; --open narrows or widens them. */
+.eye {
+  transform: scaleY(var(--open, 1));
+  animation: blink 4.2s infinite;
+}
+
+.face-eyes .eye:last-child {
+  animation-delay: 0.04s; /* a hair apart: less mechanical */
+}
+
+@keyframes blink {
+  0%, 93%, 100% { transform: scaleY(var(--open, 1)); }
+  96% { transform: scaleY(0.1); }
+}
+
+/* Where it looks, by activity. */
+.node[data-activity="thinking"] .face-eyes {
+  animation: ponder 5s ease-in-out infinite;
+}
+
+.node[data-activity="researching"] .face-eyes {
+  animation: scan 1.6s ease-in-out infinite alternate;
+}
+
+.node[data-activity="coding"] .face-eyes {
+  transform: translateY(2px); /* eyes on the keyboard */
+}
+
+.node[data-activity="running"] .face {
+  --open: 0.55; /* watching the output */
+}
+
+.node[data-activity="delegating"] .face-eyes {
+  transform: translateX(2.5px); /* towards its subagents */
+}
+
+.node[data-activity="waiting_input"] .face {
+  --open: 1.2;
+}
+
+.node[data-activity="waiting_input"] .face-eyes {
+  transform: translateY(-1.5px); /* looking up at you */
+}
+
+@keyframes ponder {
+  0%, 100% { transform: translate(-1.5px, -2px); }
+  50% { transform: translate(1.5px, -2px); }
+}
+
+@keyframes scan {
+  from { transform: translateX(-2.5px); }
+  to { transform: translateX(2.5px); }
+}
+
+/* Done: a smile. Stale: dozing. Ended: eyes shut. */
+.node:is([data-activity="finished"], [data-state="done"]) .face-eyes,
+.node:is([data-activity="stale"], [data-activity="ended"]) .face-eyes {
+  opacity: 0;
+}
+
+.node:is([data-activity="finished"], [data-state="done"]) .face-happy,
+.node:is([data-activity="stale"], [data-activity="ended"]):not([data-state="done"]) .face-closed {
+  opacity: 1;
+}
+
+.node[data-activity="stale"] .face-zz {
+  opacity: 1;
+  animation: doze 2.6s ease-in-out infinite;
+}
+
+@keyframes doze {
+  0%, 100% { opacity: 0.25; translate: 0 1px; }
+  50% { opacity: 1; translate: 0 -1px; }
+}
+
+/* A failed step: crossed eyes while the node flinches. Last, so it wins. */
+.node.is-flinching :is(.face-eyes, .face-happy, .face-closed) {
+  opacity: 0;
+}
+
+.node.is-flinching .face-crossed {
+  opacity: 1;
+  stroke: var(--fail);
+}
+
+/* ---- Bubble: what the running tool works on ---------------------------- */
+
+.bubble {
+  grid-area: bubble;
+  position: relative;
+  min-width: 0;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--act) 32%, var(--line));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--act) 7%, var(--node));
+}
+
+/* The tail points up at the face. */
+.bubble::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 11px;
+  width: 8px;
+  height: 8px;
+  border-top: inherit;
+  border-left: inherit;
+  background: inherit;
+  transform: rotate(45deg);
+}
+
+.node-sub .bubble::before {
+  left: 8px;
+}
+
+.bubble-text {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text);
+  font: 12px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .done-chip {
@@ -710,7 +991,8 @@ button {
 /* In a rest row the stage's flow, title and notes are not shown. */
 .rest-row .flow,
 .rest-row .stage-title,
-.rest-row .stage-notes {
+.rest-row .stage-notes,
+.rest-row .turn {
   display: none;
 }
 
@@ -997,14 +1279,92 @@ body:has(.timeline:modal) {
   to { stroke-dashoffset: 0; }
 }
 
+/* New detail, seen live: typed out, one character per step. */
+.bubble-text.is-typing {
+  animation: type calc(var(--chars) * 18ms) steps(var(--chars), end) both;
+}
+
+@keyframes type {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+
+/* A counter went up: the number drops in. */
+.count-value.is-ticking {
+  animation: tick 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes tick {
+  from {
+    color: var(--busy);
+    transform: translateY(-5px);
+  }
+}
+
+/* Turn finished, seen live: a green ring spreads from the main agent, its
+   face hops, and the clock lights up before the stage folds away. */
+.node-main.is-celebrating {
+  animation: celebrate 1.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.node-main.is-celebrating .face {
+  animation: hop 0.7s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.turn-time.is-celebrating {
+  animation: settle 0.8s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes celebrate {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--done) 70%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 22px color-mix(in srgb, var(--done) 0%, transparent);
+  }
+}
+
+@keyframes hop {
+  40% { translate: 0 -5px; }
+}
+
+/* The final time drops into place, now in green. */
+@keyframes settle {
+  from {
+    opacity: 0.3;
+    translate: 0 -5px;
+  }
+}
+
+/* A step failed: the node flinches once. */
+.node.is-flinching {
+  animation: flinch 0.5s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+@keyframes flinch {
+  20% { translate: -3px 0; }
+  40% { translate: 3px 0; }
+  60% { translate: -2px 0; }
+  80% { translate: 1px 0; }
+}
+
 /* Reduced motion: nothing moves; colours and labels still change, and a
-   running flow stays visibly dashed. */
+   running flow stays visibly dashed. Faces keep their expression and gaze,
+   but do not blink, scan or doze. */
 @media (prefers-reduced-motion: reduce) {
   .node,
   .link-track,
   .link-flow,
-  .packet-back {
+  .packet-back,
+  .face,
+  .face-eyes,
+  .eye,
+  .face-zz,
+  .bubble-text,
+  .count-value,
+  .turn-time {
     animation: none !important;
+    transition: none !important;
   }
 
   .packet,

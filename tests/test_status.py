@@ -18,6 +18,8 @@ from agent_monitor.status import (
     compute_failures,
     compute_status,
     compute_subagents,
+    compute_turn_stats,
+    tool_detail,
 )
 
 T0 = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
@@ -131,6 +133,245 @@ class TestStale:
 
         now = T0 + timedelta(minutes=16)
         assert status_of(*events, now=now) == AgentStatus.RUNNING_TOOL
+
+
+class TestExpiry:
+    """A session silent past ``ended_after`` counts as ended (no SessionEnd needed)."""
+
+    ENDED_AFTER = timedelta(hours=2)
+
+    def result(self, *events: StoredEvent, now: datetime):
+        return compute_status(list(events), now, STALE_AFTER, self.ENDED_AFTER)
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            ev("Stop"),  # idle / finished
+            ev("UserPromptSubmit"),  # would be stale
+            ev("PreToolUse", tool_name="Bash"),  # would be stale
+            ev("Notification", notification_type="permission_prompt"),
+        ],
+    )
+    def test_long_silence_ends_any_session(self, event: StoredEvent) -> None:
+        result = self.result(event, now=T0 + self.ENDED_AFTER + timedelta(seconds=1))
+
+        assert result.status == AgentStatus.ENDED
+        assert result.activity == Activity.ENDED
+        assert result.current_tool is None
+
+    def test_exactly_at_threshold_is_not_ended(self) -> None:
+        assert self.result(ev("Stop"), now=T0 + self.ENDED_AFTER).status == AgentStatus.IDLE
+
+    def test_disabled_by_default(self) -> None:
+        assert status_of(ev("Stop"), now=T0 + timedelta(days=30)) == AgentStatus.IDLE
+
+    def test_subagent_activity_keeps_session_alive(self) -> None:
+        events = [
+            ev("PreToolUse", tool_name="Agent"),
+            ev("PreToolUse", at=timedelta(hours=2), agent_id="a1", tool_name="Read"),
+        ]
+
+        result = self.result(*events, now=T0 + timedelta(hours=3))
+
+        assert result.status == AgentStatus.STALE  # silent 1 h: stale, not ended
+
+    def test_expired_session_has_no_running_subagents(self) -> None:
+        events = [
+            ev("PreToolUse", tool_name="Agent"),
+            ev("SubagentStart", agent_id="a1", agent_type="Explore"),
+        ]
+        now = T0 + self.ENDED_AFTER + timedelta(seconds=1)
+
+        summary = build_summary("s1", events, now, STALE_AFTER, self.ENDED_AFTER)
+
+        assert summary.status == AgentStatus.ENDED
+        [sub] = summary.subagents
+        assert sub.status == SubagentStatus.DONE
+        assert sub.activity == Activity.ENDED
+
+
+class TestToolDetail:
+    @pytest.mark.parametrize(
+        ("tool_input", "expected"),
+        [
+            ({"command": "pytest -q"}, "pytest -q"),
+            ({"file_path": "/src/app.py", "content": "x"}, "/src/app.py"),
+            ({"pattern": "def main", "path": "src"}, "def main"),  # pattern beats path
+            ({"url": "https://example.com"}, "https://example.com"),
+            ({"command": "  ls \n  -la  "}, "ls -la"),  # one line
+            ({"CommandLine": "Get-ChildItem"}, "Get-ChildItem"),  # raw T3 Code command
+            ({"notebook_path": "/n.ipynb", "new_source": "x"}, "/n.ipynb"),  # NotebookEdit
+            ({"command": "   ", "file_path": "/a.py"}, "/a.py"),  # blank: next field
+            ({"command": 42, "file_path": "/a.py"}, "/a.py"),  # not text: next field
+            ({"command": ""}, None),
+            ({}, None),
+            ("not a dict", None),
+            (None, None),
+        ],
+    )
+    def test_picks_the_most_useful_field(self, tool_input: object, expected: str | None) -> None:
+        assert tool_detail(tool_input) == expected
+
+    def test_cuts_long_values(self) -> None:
+        detail = tool_detail({"command": "x" * 500})
+
+        assert detail is not None
+        assert len(detail) == 200
+        assert detail.endswith("…")
+
+    def test_running_tool_exposes_its_detail(self) -> None:
+        event = ev("PreToolUse", tool_name="Bash", tool_input={"command": "npm test"})
+
+        assert compute_status([event], T0, STALE_AFTER).detail == "npm test"
+
+    def test_stale_keeps_the_detail(self) -> None:
+        event = ev("PreToolUse", tool_name="Bash", tool_input={"command": "npm test"})
+
+        result = compute_status([event], T0 + timedelta(hours=1), STALE_AFTER)
+
+        assert result.status == AgentStatus.STALE
+        assert result.detail == "npm test"
+
+    def test_no_detail_once_the_tool_finished(self) -> None:
+        events = [
+            ev("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}),
+            ev("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}),
+        ]
+
+        assert compute_status(events, T0, STALE_AFTER).detail is None
+
+    def test_finished_or_stale_subagent_detail(self) -> None:
+        start = ev("SubagentStart", agent_id="a1")
+        grep = ev("PreToolUse", agent_id="a1", tool_name="Grep", tool_input={"pattern": "x"})
+        stop = ev("SubagentStop", agent_id="a1")
+
+        [done] = compute_subagents([start, grep, stop], T0, STALE_AFTER)
+        [stale] = compute_subagents([start, grep], T0 + timedelta(hours=1), STALE_AFTER)
+
+        assert done.detail is None  # it handed back: nothing is running
+        assert stale.activity == Activity.STALE
+        assert stale.detail == "x"  # what it got stuck on
+
+    def test_subagent_detail_is_its_own(self) -> None:
+        events = [
+            ev("PreToolUse", tool_name="Agent", tool_input={"description": "explore"}),
+            ev("SubagentStart", agent_id="a1"),
+            ev("PreToolUse", agent_id="a1", tool_name="Grep", tool_input={"pattern": "TODO"}),
+        ]
+
+        [sub] = compute_subagents(events, T0, STALE_AFTER)
+
+        assert sub.detail == "TODO"
+        assert compute_status(events, T0, STALE_AFTER).detail == "explore"
+
+
+class TestTurnStats:
+    def test_nothing_asked_yet(self) -> None:
+        stats = compute_turn_stats([ev("SessionStart")])
+
+        assert stats.started_at is None
+        assert (stats.files, stats.commands, stats.searches, stats.subagents) == (0, 0, 0, 0)
+
+    def test_counts_the_current_turn_only(self) -> None:
+        def done(tool: str, at: int, **tool_input: str) -> StoredEvent:
+            at_ = timedelta(seconds=at)
+            return ev("PostToolUse", at=at_, tool_name=tool, tool_input=tool_input)
+
+        events = [
+            ev("UserPromptSubmit"),
+            done("Bash", 1, command="old"),  # previous turn
+            ev("Stop", at=timedelta(seconds=2)),
+            ev("UserPromptSubmit", at=timedelta(seconds=10)),
+            done("Edit", 11, file_path="/a.py"),
+            done("Edit", 12, file_path="/a.py"),  # same file again
+            done("Write", 13, file_path="/b.py"),
+            ev("PostToolUseFailure", at=timedelta(seconds=14), tool_name="Bash"),
+            done("Grep", 15, pattern="x"),
+            ev("SubagentStart", at=timedelta(seconds=16), agent_id="a1"),
+            ev("PostToolUse", at=timedelta(seconds=17), agent_id="a1", tool_name="Read"),
+            ev("Stop", at=timedelta(seconds=20)),
+        ]
+
+        stats = compute_turn_stats(events)
+
+        assert stats.started_at == T0 + timedelta(seconds=10)
+        assert stats.ended_at == T0 + timedelta(seconds=20)
+        assert stats.files == 2
+        assert stats.commands == 1  # a failed command still ran
+        assert stats.searches == 2  # the subagent's Read included
+        assert stats.subagents == 1
+
+    def test_failed_edit_is_not_a_file_changed(self) -> None:
+        events = [
+            ev("UserPromptSubmit"),
+            ev("PostToolUseFailure", tool_name="Edit", tool_input={"file_path": "/a.py"}),
+            ev("PostToolUseFailure", tool_name="Read", tool_input={"file_path": "/b.py"}),
+        ]
+
+        stats = compute_turn_stats(events)
+
+        assert stats.files == 0
+        assert stats.searches == 1  # a failed read still looked
+
+    def test_notebook_edits_count_by_notebook(self) -> None:
+        def edit() -> StoredEvent:
+            return ev("PostToolUse", tool_name="NotebookEdit", tool_input={"notebook_path": "/n"})
+
+        assert compute_turn_stats([ev("UserPromptSubmit"), edit(), edit()]).files == 1
+
+    def test_counts_without_a_prompt_but_no_start(self) -> None:
+        events = [
+            ev("SessionStart"),
+            ev("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}),
+        ]
+
+        stats = compute_turn_stats(events)
+
+        assert stats.started_at is None
+        assert stats.commands == 1
+
+    def test_session_end_closes_an_open_turn(self) -> None:
+        events = [ev("UserPromptSubmit"), ev("SessionEnd", at=timedelta(seconds=5))]
+
+        assert compute_turn_stats(events).ended_at == T0 + timedelta(seconds=5)
+
+    def test_session_end_keeps_the_stop_time(self) -> None:
+        events = [
+            ev("UserPromptSubmit"),
+            ev("Stop", at=timedelta(seconds=3)),
+            ev("SessionEnd", at=timedelta(seconds=9)),
+        ]
+
+        assert compute_turn_stats(events).ended_at == T0 + timedelta(seconds=3)
+
+    def test_work_after_a_blocked_stop_reopens_the_turn(self) -> None:
+        events = [
+            ev("UserPromptSubmit"),
+            ev("Stop", at=timedelta(seconds=3)),
+            ev("PreToolUse", at=timedelta(seconds=4), tool_name="Bash"),
+        ]
+
+        assert compute_turn_stats(events).ended_at is None
+
+    def test_subagent_stop_does_not_end_the_turn(self) -> None:
+        events = [ev("UserPromptSubmit"), ev("SubagentStop", agent_id="a1")]
+
+        assert compute_turn_stats(events).ended_at is None
+
+    def test_file_change_without_path_counts_once_per_call(self) -> None:
+        events = [
+            ev("UserPromptSubmit"),
+            ev("PostToolUse", tool_name="FileChange", tool_input={"description": "edit"}),
+            ev("PostToolUse", tool_name="FileChange", tool_input="raw"),
+        ]
+
+        assert compute_turn_stats(events).files == 2
+
+    def test_open_turn_has_no_end(self) -> None:
+        stats = compute_turn_stats([ev("UserPromptSubmit")])
+
+        assert stats.started_at == T0
+        assert stats.ended_at is None
 
 
 class TestActivityFor:

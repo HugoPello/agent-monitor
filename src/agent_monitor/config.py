@@ -25,6 +25,11 @@ class Settings(BaseSettings):
 
     # An agent that is "working" but silent for this long is shown as stale.
     stale_after_seconds: int = Field(default=600, gt=0)
+    # Any session silent for this long is shown as ended: SessionEnd is not
+    # sent when a terminal is closed, a process dies, or by T3 Code.
+    ended_after_seconds: int = Field(default=7200, gt=0)
+    # GET /agents leaves out sessions silent for this long (?all=true keeps them).
+    hide_after_seconds: int = Field(default=86400, gt=0)
 
     # Read-only T3 Code statev2.sqlite source (covers Claude, Gemini, OpenCode, etc.).
     t3_enabled: bool = True
