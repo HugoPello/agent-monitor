@@ -640,6 +640,10 @@ function syncList(list, items) {
 /** Sync every session with state.agents. `animate`: the change was seen live. */
 function renderAgents(animate = false) {
   const agents = [...state.agents.values()].sort(byStageOrder);
+  // Sessions the server stopped listing (silent too long): forget their nodes.
+  for (const sessionId of state.stages.keys()) {
+    if (!state.agents.has(sessionId)) state.stages.delete(sessionId);
+  }
   for (const agent of agents) {
     if (!state.stages.has(agent.session_id)) {
       state.stages.set(agent.session_id, createStage(agent.session_id));
