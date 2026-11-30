@@ -183,6 +183,20 @@ class TestListAgents:
         assert [a["session_id"] for a in everything] == ["new", "old"]
         assert everything[1]["status"] == "ended"  # silent past ended_after_seconds too
 
+    def test_live_detail_and_turn_stats(self, client: TestClient) -> None:
+        post(client, "s1", "UserPromptSubmit", prompt="fix it")
+        post(client, "s1", "PreToolUse", tool_name="Edit", tool_input={"file_path": "/p/a.py"})
+        post(client, "s1", "PostToolUse", tool_name="Edit", tool_input={"file_path": "/p/a.py"})
+        post(client, "s1", "PreToolUse", tool_name="Bash", tool_input={"command": "pytest -q"})
+
+        [agent] = client.get("/agents").json()
+
+        assert agent["detail"] == "pytest -q"
+        assert agent["turn"]["files"] == 1
+        assert agent["turn"]["commands"] == 0  # still running
+        assert agent["turn"]["started_at"] is not None
+        assert agent["turn"]["ended_at"] is None
+
     def test_includes_subagents(self, client: TestClient) -> None:
         post(client, "s1", "PreToolUse", tool_name="Agent")
         post(client, "s1", "SubagentStart", agent_id="a1", agent_type="Explore")
@@ -203,6 +217,7 @@ class TestListAgents:
                 "failed_steps": 0,
                 "provider": None,
                 "model": None,
+                "detail": None,
             }
         ]
         assert agent["provider"] is None

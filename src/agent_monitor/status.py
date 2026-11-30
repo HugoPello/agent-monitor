@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agent_monitor.models import StoredEvent
 
@@ -127,6 +127,31 @@ def activity_for(
     return _STATUS_ACTIVITY[status]
 
 
+# Fields of a tool's input that best say what it is working on, in order.
+# Names come from Claude Code's tool inputs; T3 Code inputs are normalised to
+# the same names (see t3code.normalize_tool_input).
+_DETAIL_KEYS = ("command", "file_path", "pattern", "url", "query", "path", "description", "prompt")
+DETAIL_MAX_LENGTH = 200
+
+
+def tool_detail(tool_input: object) -> str | None:
+    """What a tool call works on (a file, a command, a search), on one line.
+
+    Shown on the dashboard while the tool runs. It is the raw input, so it
+    can contain secrets; the server only listens on 127.0.0.1 for this reason.
+    """
+    if not isinstance(tool_input, dict):
+        return None
+    for key in _DETAIL_KEYS:
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            flat = " ".join(value.split())
+            if len(flat) > DETAIL_MAX_LENGTH:
+                flat = flat[: DETAIL_MAX_LENGTH - 1] + "…"
+            return flat
+    return None
+
+
 # Events that open or close a turn of the conversation.
 _TURN_BOUNDARIES = {"SessionStart", "UserPromptSubmit", "Stop"}
 
@@ -149,6 +174,7 @@ class StatusResult:
     status: AgentStatus
     current_tool: str | None = None
     turn_finished: bool = False
+    detail: str | None = None  # what the running (or stuck) tool works on
 
     @property
     def activity(self) -> Activity:
@@ -191,10 +217,13 @@ def _latest_status(
         if status is None:
             continue  # an event we don't interpret: look further back
 
-        current_tool = event.tool_name if status is AgentStatus.RUNNING_TOOL else None
+        running = status is AgentStatus.RUNNING_TOOL
+        current_tool = event.tool_name if running else None
+        detail = tool_detail(event.payload.get("tool_input")) if running else None
         if status in _ACTIVE and now - last_seen > stale_after:
-            return StatusResult(AgentStatus.STALE, current_tool)
-        return StatusResult(status, current_tool)
+            # Keep the detail: "stuck on pytest" is the useful part of stale.
+            return StatusResult(AgentStatus.STALE, current_tool, detail=detail)
+        return StatusResult(status, current_tool, detail=detail)
 
     return StatusResult(AgentStatus.UNKNOWN)
 
@@ -249,6 +278,7 @@ class SubagentSummary(BaseModel):
     failed_steps: int  # failed tool calls by this subagent (it lives within one turn)
     provider: str | None = None
     model: str | None = None
+    detail: str | None = None  # what its running tool works on
 
 
 def _summarize_subagent(
@@ -264,11 +294,13 @@ def _summarize_subagent(
     """
     last_seen = max(e.received_at for e in own_events)
     done = any(e.hook_event_name == "SubagentStop" for e in own_events)
+    detail = None
     if done or session_ended:
         activity = Activity.ENDED
     else:
         result = _latest_status(own_events, subagent_status_from_event, last_seen, now, stale_after)
         activity = result.activity
+        detail = result.detail
     agent_type = next(
         (e.payload["agent_type"] for e in own_events if e.payload.get("agent_type")), None
     )
@@ -284,6 +316,7 @@ def _summarize_subagent(
         failed_steps=sum(e.hook_event_name == "PostToolUseFailure" for e in own_events),
         provider=_latest_str(own_events, "provider"),
         model=_latest_str(own_events, "model"),
+        detail=detail,
     )
 
 
@@ -348,6 +381,58 @@ def compute_failures(events: Sequence[StoredEvent]) -> Failures:
     )
 
 
+class TurnStats(BaseModel):
+    """What the current turn has done so far, subagents included.
+
+    Counted from finished tool calls (``PostToolUse`` and
+    ``PostToolUseFailure``), grouped with the same table as the activity, so
+    "files" are what the coding tools touched and "commands" what the shell
+    tools ran.
+    """
+
+    started_at: datetime | None = None  # the prompt that opened the turn
+    ended_at: datetime | None = None  # the main agent's Stop, once finished
+    files: int = 0  # distinct files edited or written
+    commands: int = 0
+    searches: int = 0  # reads, searches and fetches
+    subagents: int = 0
+
+
+_TOOL_DONE = {"PostToolUse", "PostToolUseFailure"}
+
+
+def compute_turn_stats(events: Sequence[StoredEvent]) -> TurnStats:
+    """Counters for the main agent's latest turn (see ``current_turn``)."""
+    turn = current_turn(events)
+    opener = turn[0] if turn else None
+    if opener is None or opener.hook_event_name != "UserPromptSubmit" or opener.agent_id:
+        return TurnStats()  # no prompt yet: nothing has been asked
+
+    files: set[str] = set()
+    stats = TurnStats(started_at=opener.received_at)
+    subagents: set[str] = set()
+    for event in turn:
+        if event.agent_id:
+            subagents.add(event.agent_id)
+        if event.hook_event_name == "Stop" and event.agent_id is None:
+            stats.ended_at = event.received_at
+        if event.hook_event_name not in _TOOL_DONE:
+            continue
+        kind = TOOL_ACTIVITY.get(event.tool_name or "")
+        if kind is Activity.CODING:
+            tool_input = event.payload.get("tool_input")
+            path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+            # No path (some T3 Code file changes): count the call itself.
+            files.add(path if isinstance(path, str) and path else f"#{event.id}")
+        elif kind is Activity.RUNNING:
+            stats.commands += 1
+        elif kind is Activity.RESEARCHING:
+            stats.searches += 1
+    stats.files = len(files)
+    stats.subagents = len(subagents)
+    return stats
+
+
 def waiting_reason(events: Sequence[StoredEvent], status: AgentStatus) -> str | None:
     """What the session is waiting for: the permission prompt's own message.
 
@@ -383,6 +468,8 @@ class AgentSummary(BaseModel):
     provider: str | None = None
     model: str | None = None
     title: str | None = None
+    detail: str | None = None  # what the main agent's running tool works on
+    turn: TurnStats = Field(default_factory=TurnStats)
 
 
 def build_summary(
@@ -418,4 +505,6 @@ def build_summary(
         provider=_latest_str(main_events, "provider"),
         model=_latest_str(main_events, "model"),
         title=_latest_str(main_events, "title"),
+        detail=result.detail,
+        turn=compute_turn_stats(events),
     )
