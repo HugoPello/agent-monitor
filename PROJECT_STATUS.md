@@ -169,6 +169,42 @@ Contract in `.impeccable/surfaces/`, system documented in `DESIGN.md`.
 - [x] Extended `TOOL_ACTIVITY` table (`Command`, `FileChange`, `delegate_task`, `invoke_subagent`)
 - [x] Unit and integration tests with synthetic T3 Code SQLite fixtures, plus manual read-only verification against local `statev2.sqlite`
 
+## Phase 12 — Tray launcher (`feat/tray-launcher`)
+
+- [x] `agent-monitor-tray` (`src/agent_monitor/tray.py`): server in a background
+      thread, tray icon (the brand mark, drawn with Pillow), the dashboard opens
+      on launch and on click (debounced for double-clicks), Quit stops cleanly
+- [x] A second launch, or the Docker container on the same port, just opens the
+      dashboard; a busy port shows a Windows error box; output goes to
+      `data/agent-monitor-tray.log` when there is no console
+- [x] Optional `tray` extra (pystray 0.19.5, Pillow 13); Pillow also in `dev`
+      for the icon tests
+- [x] `scripts/install_shortcut.ps1`: Start Menu and desktop shortcuts running
+      the signed `pythonw.exe` (pip's unsigned `.exe` launcher was blocked by
+      Windows), started in the repo folder so the same database is used;
+      `-NoDesktop`, `-Remove`
+- [x] Tested: server start/stop and busy port, "already running" check, log
+      redirection, icon and .ico (BMP entries), debounce
+- [x] Tried by the owner: tray icon, click to open, Quit
+
+## Fix — Quiet history (`fix/quiet-history`)
+
+- [x] A stale subagent (no end event: cut off, or imported from T3 Code
+      without one) no longer counts as running, so days-old sessions leave
+      Live; rest rows say how many went stale
+- [x] Long subagent names on a rest row collapse to "N subagents done"
+- [x] "At rest" folded by default behind its title, with a count; the choice
+      is remembered per browser, and jumping to a session unfolds it
+- [x] Checked in a browser against a copy of real data (1 live, 10 at rest)
+
+## Fix — Hide Claude Code's internal helpers (`fix/hide-internal-subagents`)
+
+- [x] A "subagent" that only ever sends an untyped `SubagentStop` (no start,
+      no tools) is Claude Code's own helper, such as the reply suggester, so it
+      is left out of the subagents; its event stays in the timeline
+- [x] Narrow rule, inferred from observed events: a type or any other event
+      keeps it; tested both ways and checked against real data
+
 ## Fix — Session expiry (`fix/session-expiry`)
 
 - [x] Sessions silent past `ENDED_AFTER_SECONDS` (default 2 h) are `ended`, even without
@@ -179,7 +215,7 @@ Contract in `.impeccable/surfaces/`, system documented in `DESIGN.md`.
 - [x] Dashboard forgets nodes of sessions the server no longer lists
 - [ ] Later: emit `SessionEnd` from the T3 Code reader when a thread is deleted or archived
 
-## Phase 12 — Live details (`feat/live-details`)
+## Phase 13 — Live details (`feat/live-details`)
 
 - [x] `detail` on sessions and subagents: what the running tool works on (kept when stale)
 - [x] `turn` stats on sessions: start, end, files changed, commands, searches, subagents
