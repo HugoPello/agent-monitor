@@ -128,9 +128,21 @@ def activity_for(
 
 
 # Fields of a tool's input that best say what it is working on, in order.
-# Names come from Claude Code's tool inputs; T3 Code inputs are normalised to
-# the same names (see t3code.normalize_tool_input).
-_DETAIL_KEYS = ("command", "file_path", "pattern", "url", "query", "path", "description", "prompt")
+# Names come from Claude Code's tool inputs (NotebookEdit uses notebook_path);
+# T3 Code inputs are mostly normalised to the same names, but a raw command
+# execution can still carry PowerShell's CommandLine.
+_DETAIL_KEYS = (
+    "command",
+    "CommandLine",
+    "file_path",
+    "notebook_path",
+    "pattern",
+    "url",
+    "query",
+    "path",
+    "description",
+    "prompt",
+)
 DETAIL_MAX_LENGTH = 200
 
 
@@ -384,14 +396,15 @@ def compute_failures(events: Sequence[StoredEvent]) -> Failures:
 class TurnStats(BaseModel):
     """What the current turn has done so far, subagents included.
 
-    Counted from finished tool calls (``PostToolUse`` and
-    ``PostToolUseFailure``), grouped with the same table as the activity, so
-    "files" are what the coding tools touched and "commands" what the shell
-    tools ran.
+    Counted from finished tool calls, grouped with the same table as the
+    activity: "files" are what the coding tools changed (successful calls
+    only: a failed edit changed nothing), "commands" what the shell tools ran
+    and "searches" what the reading tools looked at (failed ones included:
+    they still ran).
     """
 
-    started_at: datetime | None = None  # the prompt that opened the turn
-    ended_at: datetime | None = None  # the main agent's Stop, once finished
+    started_at: datetime | None = None  # the prompt that opened the turn, if seen
+    ended_at: datetime | None = None  # the main agent's Stop (or SessionEnd)
     files: int = 0  # distinct files edited or written
     commands: int = 0
     searches: int = 0  # reads, searches and fetches
@@ -399,31 +412,49 @@ class TurnStats(BaseModel):
 
 
 _TOOL_DONE = {"PostToolUse", "PostToolUseFailure"}
+_TOOL_EVENTS = {"PreToolUse", *_TOOL_DONE}
+
+
+def _edited_path(event: StoredEvent) -> str:
+    """The file a coding tool changed, or a key unique to the call if unknown."""
+    tool_input = event.payload.get("tool_input")
+    if isinstance(tool_input, dict):
+        for key in ("file_path", "notebook_path"):
+            value = tool_input.get(key)
+            if isinstance(value, str) and value:
+                return value
+    return f"#{event.id}"  # no path (some T3 Code file changes): count the call
 
 
 def compute_turn_stats(events: Sequence[StoredEvent]) -> TurnStats:
-    """Counters for the main agent's latest turn (see ``current_turn``)."""
+    """Counters for the main agent's latest turn (see ``current_turn``).
+
+    Without a prompt (the monitor started mid-session, or a source that sends
+    none) the counts still cover everything seen, but there is no start time.
+    """
     turn = current_turn(events)
     opener = turn[0] if turn else None
-    if opener is None or opener.hook_event_name != "UserPromptSubmit" or opener.agent_id:
-        return TurnStats()  # no prompt yet: nothing has been asked
+    stats = TurnStats()
+    if opener and opener.hook_event_name == "UserPromptSubmit" and opener.agent_id is None:
+        stats.started_at = opener.received_at
 
     files: set[str] = set()
-    stats = TurnStats(started_at=opener.received_at)
     subagents: set[str] = set()
     for event in turn:
+        name = event.hook_event_name
         if event.agent_id:
             subagents.add(event.agent_id)
-        if event.hook_event_name == "Stop" and event.agent_id is None:
+        elif name == "Stop" or (name == "SessionEnd" and stats.ended_at is None):
             stats.ended_at = event.received_at
-        if event.hook_event_name not in _TOOL_DONE:
+        elif name in _TOOL_EVENTS:
+            # A Stop hook can block the stop: the main agent then keeps going.
+            stats.ended_at = None
+        if name not in _TOOL_DONE:
             continue
         kind = TOOL_ACTIVITY.get(event.tool_name or "")
         if kind is Activity.CODING:
-            tool_input = event.payload.get("tool_input")
-            path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
-            # No path (some T3 Code file changes): count the call itself.
-            files.add(path if isinstance(path, str) and path else f"#{event.id}")
+            if name == "PostToolUse":  # a failed edit changed nothing
+                files.add(_edited_path(event))
         elif kind is Activity.RUNNING:
             stats.commands += 1
         elif kind is Activity.RESEARCHING:

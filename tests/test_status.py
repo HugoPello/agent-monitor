@@ -199,6 +199,10 @@ class TestToolDetail:
             ({"pattern": "def main", "path": "src"}, "def main"),  # pattern beats path
             ({"url": "https://example.com"}, "https://example.com"),
             ({"command": "  ls \n  -la  "}, "ls -la"),  # one line
+            ({"CommandLine": "Get-ChildItem"}, "Get-ChildItem"),  # raw T3 Code command
+            ({"notebook_path": "/n.ipynb", "new_source": "x"}, "/n.ipynb"),  # NotebookEdit
+            ({"command": "   ", "file_path": "/a.py"}, "/a.py"),  # blank: next field
+            ({"command": 42, "file_path": "/a.py"}, "/a.py"),  # not text: next field
             ({"command": ""}, None),
             ({}, None),
             ("not a dict", None),
@@ -235,6 +239,18 @@ class TestToolDetail:
         ]
 
         assert compute_status(events, T0, STALE_AFTER).detail is None
+
+    def test_finished_or_stale_subagent_detail(self) -> None:
+        start = ev("SubagentStart", agent_id="a1")
+        grep = ev("PreToolUse", agent_id="a1", tool_name="Grep", tool_input={"pattern": "x"})
+        stop = ev("SubagentStop", agent_id="a1")
+
+        [done] = compute_subagents([start, grep, stop], T0, STALE_AFTER)
+        [stale] = compute_subagents([start, grep], T0 + timedelta(hours=1), STALE_AFTER)
+
+        assert done.detail is None  # it handed back: nothing is running
+        assert stale.activity == Activity.STALE
+        assert stale.detail == "x"  # what it got stuck on
 
     def test_subagent_detail_is_its_own(self) -> None:
         events = [
@@ -284,6 +300,63 @@ class TestTurnStats:
         assert stats.commands == 1  # a failed command still ran
         assert stats.searches == 2  # the subagent's Read included
         assert stats.subagents == 1
+
+    def test_failed_edit_is_not_a_file_changed(self) -> None:
+        events = [
+            ev("UserPromptSubmit"),
+            ev("PostToolUseFailure", tool_name="Edit", tool_input={"file_path": "/a.py"}),
+            ev("PostToolUseFailure", tool_name="Read", tool_input={"file_path": "/b.py"}),
+        ]
+
+        stats = compute_turn_stats(events)
+
+        assert stats.files == 0
+        assert stats.searches == 1  # a failed read still looked
+
+    def test_notebook_edits_count_by_notebook(self) -> None:
+        def edit() -> StoredEvent:
+            return ev("PostToolUse", tool_name="NotebookEdit", tool_input={"notebook_path": "/n"})
+
+        assert compute_turn_stats([ev("UserPromptSubmit"), edit(), edit()]).files == 1
+
+    def test_counts_without_a_prompt_but_no_start(self) -> None:
+        events = [
+            ev("SessionStart"),
+            ev("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}),
+        ]
+
+        stats = compute_turn_stats(events)
+
+        assert stats.started_at is None
+        assert stats.commands == 1
+
+    def test_session_end_closes_an_open_turn(self) -> None:
+        events = [ev("UserPromptSubmit"), ev("SessionEnd", at=timedelta(seconds=5))]
+
+        assert compute_turn_stats(events).ended_at == T0 + timedelta(seconds=5)
+
+    def test_session_end_keeps_the_stop_time(self) -> None:
+        events = [
+            ev("UserPromptSubmit"),
+            ev("Stop", at=timedelta(seconds=3)),
+            ev("SessionEnd", at=timedelta(seconds=9)),
+        ]
+
+        assert compute_turn_stats(events).ended_at == T0 + timedelta(seconds=3)
+
+    def test_work_after_a_blocked_stop_reopens_the_turn(self) -> None:
+        events = [
+            ev("UserPromptSubmit"),
+            ev("Stop", at=timedelta(seconds=3)),
+            ev("PreToolUse", at=timedelta(seconds=4), tool_name="Bash"),
+        ]
+
+        assert compute_turn_stats(events).ended_at is None
+
+    def test_subagent_stop_does_not_end_the_turn(self) -> None:
+        events = [ev("UserPromptSubmit"), ev("SubagentStop", agent_id="a1")]
+
+        assert compute_turn_stats(events).ended_at is None
 
     def test_file_change_without_path_counts_once_per_call(self) -> None:
         events = [
