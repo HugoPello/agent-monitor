@@ -168,3 +168,13 @@ Contract in `.impeccable/surfaces/`, system documented in `DESIGN.md`.
 - [x] `provider`, `model`, and `title` metadata on summaries and neutral badges in the dashboard
 - [x] Extended `TOOL_ACTIVITY` table (`Command`, `FileChange`, `delegate_task`, `invoke_subagent`)
 - [x] Unit and integration tests with synthetic T3 Code SQLite fixtures, plus manual read-only verification against local `statev2.sqlite`
+
+## Fix — Session expiry (`fix/session-expiry`)
+
+- [x] Sessions silent past `ENDED_AFTER_SECONDS` (default 2 h) are `ended`, even without
+      `SessionEnd` (closed terminals, killed processes, T3 Code threads); their unfinished
+      subagents stop counting as running, so they fold into "At rest"
+- [x] `GET /agents` hides sessions silent past `HIDE_AFTER_SECONDS` (default 24 h);
+      `?all=true` lists them all. Events stay in the database
+- [x] Dashboard forgets nodes of sessions the server no longer lists
+- [ ] Later: emit `SessionEnd` from the T3 Code reader when a thread is deleted or archived

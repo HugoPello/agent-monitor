@@ -187,6 +187,8 @@ Set these in the environment or in a `.env` file (copy
 | `AGENT_MONITOR_PORT` | `8765` | Port for the API and the dashboard |
 | `AGENT_MONITOR_DB_PATH` | `data/agent_monitor.db` | SQLite database file |
 | `AGENT_MONITOR_STALE_AFTER_SECONDS` | `600` | A working session silent for this long is shown as `Stale` |
+| `AGENT_MONITOR_ENDED_AFTER_SECONDS` | `7200` | Any session silent for this long is shown as `Ended` |
+| `AGENT_MONITOR_HIDE_AFTER_SECONDS` | `86400` | `GET /agents` leaves out sessions silent for this long |
 | `AGENT_MONITOR_T3_ENABLED` | `true` | Enable read-only polling of T3 Code's `statev2.sqlite` |
 | `AGENT_MONITOR_T3_DB_PATH` | `~/.t3/userdata/statev2.sqlite` | Path to T3 Code's SQLite database |
 | `AGENT_MONITOR_T3_POLL_INTERVAL_SECONDS` | `0.5` | Seconds between T3 Code SQLite polls |
@@ -218,9 +220,13 @@ inside its `Agent` tool call.
 | `working` | `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` |
 | `running_tool` | `PreToolUse` (the activity says what kind of tool) |
 | `waiting_input` | a permission-prompt notification |
-| `ended` | `SessionEnd` |
+| `ended` | `SessionEnd`, or no event at all for `ENDED_AFTER_SECONDS` |
 | `stale` | `working` or `running_tool`, but no event for `STALE_AFTER_SECONDS` |
 | `unknown` | no event the monitor knows how to interpret yet |
+
+`SessionEnd` is not guaranteed: closing a terminal or killing the process
+skips it, and T3 Code never sends one. Without the `ENDED_AFTER_SECONDS`
+rule such sessions would stay `idle` or `stale` forever.
 
 Subagents are tracked from `SubagentStart` and `SubagentStop`. Session and
 subagent events share the same `session_id` and differ only by `agent_id`.
@@ -258,7 +264,7 @@ Interactive docs are at **http://127.0.0.1:8765/docs**.
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/events` | Receive a hook event (body: the hook's JSON input) |
-| `GET` | `/agents` | Current state of every session, most recent first |
+| `GET` | `/agents` | Current state of recent sessions, most recent first (`?all=true` includes those hidden by `HIDE_AFTER_SECONDS`) |
 | `GET` | `/agents/{session_id}/events` | Event timeline of one session |
 | `GET` | `/stream` | Live feed of new events ([Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events)) |
 | `GET` | `/health` | Liveness check |
