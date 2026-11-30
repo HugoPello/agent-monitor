@@ -24,6 +24,16 @@ result travels back when it finishes. The data is made up, from
 - **What each agent is doing, in one word:** `Thinking`, `Researching`,
   `Coding`, `Running`, `Delegating`, `Waiting for you`, `Finished`, `Stale`,
   `Ended`. See [Status and activity](#status-and-activity).
+- **Agents you can watch.** Each agent has a small face that follows its
+  activity (scanning while it researches, looking at its subagents while it
+  delegates, dozing when stale) and a bubble with what it is working on right
+  now: `$ pytest -q`, `static/app.js`, the search it runs.
+- **The turn at a glance:** a running clock and counters for files changed,
+  commands run, searches and subagents. A finished turn stays on screen for
+  a moment ("Done in 4m 12s") before folding away; a failed step makes its
+  node flinch.
+- **Optional sounds** (off by default) when a turn finishes, a session needs
+  you, or a step fails.
 - **Attention first.** Sessions that need you come first, and only
   `Waiting for you` pulses. Chips in the top bar count what is waiting,
   failed, working and finished; click one to jump to it.
@@ -252,6 +262,18 @@ from their own events.
 
 The table lives in [`TOOL_ACTIVITY`](src/agent_monitor/status.py); extend it
 to classify more tools.
+
+**Live detail.** While a tool runs, the summary's `detail` says what it works
+on: the first non-empty of `command`, `file_path`, `notebook_path`,
+`pattern`, `url`, `query`, `path`, `description` or `prompt` in its input,
+on one line and cut to 200 characters. It is the raw input, so it can
+contain secrets, like the timeline; another reason the server only listens
+on `127.0.0.1`.
+
+**Turn stats** (`turn` in the summary) cover the main agent's latest turn,
+from its prompt to its `Stop`, subagents included: distinct files changed
+by successful coding tools, commands run and searches made (failed ones
+included: they still ran), and subagents started.
 
 **Failed steps** are `PostToolUseFailure` events in the current turn,
 subagents included. They stay visible until the next prompt, even if the
