@@ -32,6 +32,17 @@
 // What an agent is doing (its "activity") is decided by the server; this
 // file only maps activity names to labels.
 //
+// Life on the nodes: every agent has a small face (an SVG visor) whose eyes
+// follow its activity, purely in CSS: they scan while researching, look
+// down while coding, look towards the subagents while delegating, doze when
+// stale, smile when done. A bubble under it says what the running tool works
+// on (the server's `detail`: a file, a command, a search), typed out when it
+// changes live. The turn strip counts what the current turn has done.
+// Moments, again only for changes seen live: a finished turn lingers on its
+// stage for a few seconds and celebrates before folding into "At rest"; a
+// failed step makes its node flinch. Optional sounds (off by default) mark
+// the same moments.
+//
 // SECURITY: payloads contain prompts, commands and code we don't control.
 // All text goes into the page through textContent, never parsed as HTML,
 // so a prompt containing <script> is shown, not executed.
@@ -50,6 +61,10 @@ const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 // Packets ride the flow with offset-path; without it they are simply left out.
 const PACKETS = CSS.supports("offset-path", "path('M 0 0 L 1 1')");
 const PACKETS_PER_FLOW = 2;
+const LINGER_MS = 5_000; // a turn seen finishing stays on its stage this long
+const TYPE_MAX_CHARS = 48; // the typing effect never runs longer than this
+const SOUND_KEY = "agent-monitor:sound";
+const SOUND_GAP_MS = 400; // at most one cue in this window
 
 const ACTIVITY_LABELS = {
   idle: "Idle",
@@ -121,6 +136,7 @@ const dom = {
   eventList: document.getElementById("event-list"),
   closeTimeline: document.getElementById("close-timeline"),
   announcer: document.getElementById("announcer"),
+  soundToggle: document.getElementById("sound-toggle"),
 };
 
 // ---- Pure helpers ---------------------------------------------------------
@@ -186,6 +202,66 @@ function relativeTime(iso, now = Date.now()) {
   const hours = Math.round(minutes / 60);
   if (hours < 24) return `${hours} h ago`;
   return `${Math.round(hours / 24)} d ago`;
+}
+
+/** "42s", "4m 05s", "1h 07m": how long a turn has been going. */
+function formatDuration(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** A path's last two parts: "static/app.js" for "C:\\repo\\static\\app.js". */
+function shortPath(path) {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.slice(-2).join("/") || path;
+}
+
+/**
+ * The bubble's text for a tool's `detail`: commands read like a prompt,
+ * paths keep only their tail (the full value goes in the tooltip).
+ */
+function bubbleText(detail, activity) {
+  if (!detail) return "";
+  if (activity === "running") return `$ ${detail}`;
+  const isPath = !/\s/.test(detail) && /[\\/]/.test(detail) && !/^[a-z]+:\/\//i.test(detail);
+  return isPath ? shortPath(detail) : detail;
+}
+
+// Turn counters, in the order they read: "3 files · 12 commands".
+const TURN_COUNTS = [
+  { key: "files", one: "file", many: "files" },
+  { key: "commands", one: "command", many: "commands" },
+  { key: "searches", one: "search", many: "searches" },
+  { key: "subagents", one: "subagent", many: "subagents" },
+];
+
+function countLabel({ one, many }, value) {
+  return value === 1 ? one : many;
+}
+
+/** How long the turn took (or has taken so far), or "" with no turn. */
+function turnDuration(turn, now = Date.now()) {
+  if (!turn?.started_at) return "";
+  const end = turn.ended_at ? new Date(turn.ended_at).getTime() : now;
+  return formatDuration(end - new Date(turn.started_at).getTime());
+}
+
+/**
+ * ["4m 12s", "6 files", "2 commands"]: a finished turn in a few words.
+ * Subagents are left out: the rest row already names them ("Explore done").
+ */
+function turnRecap(turn) {
+  if (!turn?.started_at || !turn.ended_at) return [];
+  const parts = [turnDuration(turn)];
+  for (const count of TURN_COUNTS) {
+    if (count.key === "subagents") continue;
+    const value = turn[count.key];
+    if (value) parts.push(`${value} ${countLabel(count, value)}`);
+  }
+  return parts;
 }
 
 function clockTime(iso) {
@@ -286,14 +362,19 @@ function byStageOrder(a, b) {
   return urgency || new Date(b.started_at) - new Date(a.started_at);
 }
 
-/** A session moves to "At rest" once nothing in it is running. */
+/**
+ * A session moves to "At rest" once nothing in it is running, unless it was
+ * just seen finishing: then it lingers on its stage for its moment.
+ */
 function isAtRest(agent) {
+  if ((state.stages.get(agent.session_id)?.lingerUntil ?? 0) > Date.now()) return false;
   return AT_REST.has(agent.activity) && !agent.subagents.some((s) => s.status === "running");
 }
 
-/** "Finished · Explore done": the state line of a row at rest. */
+/** "Finished · 4m 12s · 6 files · Explore done": the state line of a row at rest. */
 function restState(agent) {
   const parts = [activityLabel(agent.activity)];
+  if (agent.activity === "finished") parts.push(...turnRecap(agent.turn));
   const done = agent.subagents.filter((s) => s.status === "done").map((s) => s.agent_type);
   if (done.length) parts.push(`${done.filter(Boolean).join(", ") || "subagents"} done`);
   return parts.join(" · ");
@@ -308,6 +389,191 @@ function pageTitle(agents) {
 /** Say something to screen readers without moving focus. */
 function announce(message) {
   dom.announcer.textContent = message;
+}
+
+// ---- Faces, bubbles and the turn strip --------------------------------------
+
+/** Set several attributes at once (SVG shapes take many). */
+function setAttrs(node, attrs) {
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+  return node;
+}
+
+/**
+ * An agent's face: a small visor. Every expression is drawn up front and
+ * CSS shows the one that fits the node's activity (see "Faces" in
+ * styles.css), so changing state never rebuilds the SVG.
+ */
+function createFace() {
+  const face = setAttrs(svgEl("svg", "face"), { viewBox: "0 0 32 32" });
+  face.setAttribute("aria-hidden", "true"); // the activity word says it in text
+  // Eyes: the group moves (where it looks), each eye blinks on its own.
+  const eyes = svgEl("g", "face-eyes");
+  for (const x of [10, 18]) {
+    eyes.append(setAttrs(svgEl("rect", "eye"), { x, y: 14, width: 4, height: 6, rx: 2 }));
+  }
+  face.append(
+    setAttrs(svgEl("path", "face-antenna"), { d: "M16 7V4" }),
+    setAttrs(svgEl("circle", "face-bulb"), { cx: 16, cy: 3, r: 1.9 }),
+    setAttrs(svgEl("rect", "face-head"), { x: 3.5, y: 7, width: 25, height: 20, rx: 7 }),
+    eyes,
+    setAttrs(svgEl("path", "face-happy"), { d: "M9.5 18.5q2.5-4 5 0M17.5 18.5q2.5-4 5 0" }),
+    setAttrs(svgEl("path", "face-closed"), { d: "M10 17.5h4.5M17.5 17.5H22" }),
+    setAttrs(svgEl("path", "face-crossed"), { d: "M10 15l4 4m0-4-4 4m8-4 4 4m0-4-4 4" }),
+    setAttrs(svgEl("path", "face-zz"), { d: "M25 0h4l-4 4h4" }),
+  );
+  return face;
+}
+
+function createBubble() {
+  const bubble = el("p", "bubble");
+  const text = el("span", "bubble-text");
+  bubble.append(text);
+  bubble.hidden = true;
+  return { bubble, text, value: "" };
+}
+
+/** Show what the agent works on; type it out when the change is seen live. */
+function updateBubble(refs, detail, activity, animate) {
+  const text = bubbleText(detail, activity);
+  refs.bubble.hidden = !text;
+  refs.bubble.title = detail || "";
+  if (text === refs.value) return;
+  refs.value = text;
+  refs.text.textContent = text;
+  if (animate && text && !reducedMotion.matches) {
+    refs.text.style.setProperty("--chars", Math.min(text.length, TYPE_MAX_CHARS));
+    playOnce(refs.text, "is-typing");
+  }
+}
+
+function createTurnStrip() {
+  const strip = el("p", "turn");
+  strip.hidden = true;
+  const clock = el("span", "turn-clock");
+  const clockLabel = el("span", "turn-label", "Turn");
+  const clockValue = el("span", "turn-time");
+  clock.append(clockLabel, " ", clockValue);
+  strip.append(clock);
+  const counts = new Map();
+  for (const count of TURN_COUNTS) {
+    const item = el("span", "count");
+    const value = el("span", "count-value");
+    const label = el("span", "count-label");
+    item.append(value, " ", label);
+    item.hidden = true;
+    strip.append(item);
+    counts.set(count.key, { item, value, label, shown: 0 });
+  }
+  return { strip, clock, clockLabel, clockValue, counts };
+}
+
+function updateTurnStrip(refs, turn, animate) {
+  const counted = TURN_COUNTS.some(({ key }) => turn?.[key] > 0);
+  // No prompt seen (monitor started mid-session): counts, but no clock.
+  refs.strip.hidden = !turn?.started_at && !counted;
+  if (refs.strip.hidden) return;
+  const done = Boolean(turn.ended_at);
+  refs.strip.classList.toggle("is-done", done);
+  refs.clock.hidden = !turn.started_at;
+  refs.clockLabel.textContent = done ? "Done in" : "Turn";
+  // The 1 s ticker keeps a running clock current (see tickTurnClocks).
+  if (turn.started_at) refs.clockValue.dataset.start = turn.started_at;
+  else delete refs.clockValue.dataset.start;
+  refs.clockValue.dataset.end = turn.ended_at || "";
+  refs.clockValue.textContent = turnDuration(turn);
+  for (const count of TURN_COUNTS) {
+    const entry = refs.counts.get(count.key);
+    const value = turn[count.key] || 0;
+    entry.item.hidden = value === 0;
+    entry.value.textContent = value;
+    entry.label.textContent = countLabel(count, value);
+    if (animate && value > entry.shown && !reducedMotion.matches) {
+      playOnce(entry.value, "is-ticking");
+    }
+    entry.shown = value;
+  }
+}
+
+/** Keep running turn clocks current between events. */
+function tickTurnClocks() {
+  const now = Date.now();
+  for (const node of document.querySelectorAll("#agent-list .turn-time[data-start]")) {
+    if (node.dataset.end) continue;
+    node.textContent = formatDuration(now - new Date(node.dataset.start).getTime());
+  }
+}
+
+// ---- Sound (optional, off by default) --------------------------------------
+
+// Each cue is a few short tones: [frequency Hz, start s]. Rising means
+// done, two equal notes mean "look here", falling means something failed.
+const CUES = {
+  finished: [
+    [660, 0],
+    [990, 0.09],
+  ],
+  waiting: [
+    [880, 0],
+    [880, 0.17],
+  ],
+  failure: [
+    [330, 0],
+    [220, 0.11],
+  ],
+};
+
+const sound = { enabled: false, context: null, lastAt: 0 };
+
+function readSoundPreference() {
+  try {
+    return localStorage.getItem(SOUND_KEY) === "on";
+  } catch {
+    return false; // storage blocked: sound simply starts off
+  }
+}
+
+function writeSoundPreference(enabled) {
+  try {
+    localStorage.setItem(SOUND_KEY, enabled ? "on" : "off");
+  } catch {
+    // Not remembered across reloads; nothing else depends on it.
+  }
+}
+
+/** The audio context, created on first use (browsers need a user gesture). */
+function audioContext() {
+  if (!sound.context && window.AudioContext) sound.context = new AudioContext();
+  if (sound.context?.state === "suspended") sound.context.resume();
+  return sound.context;
+}
+
+function playCue(name) {
+  if (!sound.enabled) return;
+  const now = performance.now();
+  if (now - sound.lastAt < SOUND_GAP_MS) return; // a burst of events: one cue
+  sound.lastAt = now;
+  const context = audioContext();
+  if (!context) return;
+  for (const [frequency, start] of CUES[name]) {
+    const at = context.currentTime + start;
+    const osc = context.createOscillator();
+    const gain = context.createGain();
+    osc.type = "sine";
+    osc.frequency.value = frequency;
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(0.07, at + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
+    osc.connect(gain).connect(context.destination);
+    osc.start(at);
+    osc.stop(at + 0.25);
+  }
+}
+
+function setSound(enabled) {
+  sound.enabled = enabled;
+  dom.soundToggle.setAttribute("aria-pressed", String(enabled));
+  dom.soundToggle.title = enabled ? "Sounds on" : "Sounds off";
 }
 
 // ---- Stages (one per session) ---------------------------------------------
@@ -342,6 +608,8 @@ function createStage(sessionId) {
   failureNote.dataset.sessionId = sessionId;
   notes.append(waitingNote, failureNote);
 
+  const turn = createTurnStrip();
+
   const flow = el("div", "flow");
   const links = svgEl("svg", "links");
   links.setAttribute("aria-hidden", "true"); // decorative: the nodes carry the text
@@ -349,7 +617,10 @@ function createStage(sessionId) {
   const mainActivity = el("span", "node-activity");
   const mainModel = el("span", "node-model");
   mainModel.hidden = true;
-  main.append(el("span", "node-kind", "Main"), mainActivity, mainModel);
+  const mainBody = el("div", "node-body");
+  mainBody.append(el("span", "node-kind", "Main"), mainActivity, mainModel);
+  const mainBubble = createBubble();
+  main.append(createFace(), mainBody, mainBubble.bubble);
   const subList = el("ul", "subagent-nodes");
   subList.setAttribute("aria-label", "Subagents");
   const doneChip = el("li", "done-chip");
@@ -357,7 +628,7 @@ function createStage(sessionId) {
   subList.append(doneChip);
   flow.append(links, main, subList);
 
-  item.append(head, stageTitle, notes, flow);
+  item.append(head, stageTitle, notes, turn.strip, flow);
   const stage = {
     item,
     project,
@@ -371,6 +642,8 @@ function createStage(sessionId) {
     main,
     mainActivity,
     mainModel,
+    mainBubble,
+    turn,
     subList,
     doneChip,
     subs: new Map(), // agent_id -> subagent node refs (see createSubNode)
@@ -379,6 +652,8 @@ function createStage(sessionId) {
     failureNote,
     activity: null, // last activity shown, to announce changes
     failedSteps: 0, // last failure count shown, to announce new ones
+    lingerUntil: 0, // a finished turn stays on its stage until then (ms)
+    lingerTimer: null,
   };
   stageByFlow.set(flow, stage);
   resizeObserver.observe(flow);
@@ -393,7 +668,10 @@ function createSubNode(stage, animate) {
   model.hidden = true;
   const failBadge = el("span", "node-fail");
   failBadge.hidden = true;
-  node.append(type, activity, model, failBadge);
+  const body = el("div", "node-body");
+  body.append(type, activity, model);
+  const bubble = createBubble();
+  node.append(createFace(), body, bubble.bubble, failBadge);
   stage.subList.insertBefore(node, stage.doneChip);
 
   // One flow per subagent: a faint track, the streaming dashes on top,
@@ -424,6 +702,8 @@ function createSubNode(stage, animate) {
     activity,
     model,
     failBadge,
+    bubble,
+    failedSteps: 0,
     group,
     track,
     flow,
@@ -438,14 +718,15 @@ function createSubNode(stage, animate) {
 /** Run a one-shot CSS animation by adding a class, and clean up after it. */
 function playOnce(element, className, then) {
   element.classList.remove(className);
-  element.addEventListener(
-    "animationend",
-    () => {
-      element.classList.remove(className);
-      then?.();
-    },
-    { once: true },
-  );
+  void element.getBoundingClientRect(); // restart it if it was already playing
+  // animationend bubbles: ignore the ones from children (the face's eyes).
+  const done = (e) => {
+    if (e.target !== element) return;
+    element.removeEventListener("animationend", done);
+    element.classList.remove(className);
+    then?.();
+  };
+  element.addEventListener("animationend", done);
   element.classList.add(className);
 }
 
@@ -486,6 +767,9 @@ function updateSubNode(stage, entry, sub, animate) {
     target.dataset.state = sub.status;
   }
   entry.status = sub.status;
+  updateBubble(entry.bubble, sub.status === "done" ? null : sub.detail, sub.activity, animate);
+  if (animate && sub.failed_steps > entry.failedSteps) flinch(entry.node);
+  entry.failedSteps = sub.failed_steps;
   // The failure stays on the node that failed, in words.
   entry.failBadge.hidden = sub.failed_steps === 0;
   entry.failBadge.textContent = `${sub.failed_steps} failed`;
@@ -539,12 +823,49 @@ function updateNotes(stage, agent) {
   stage.notes.hidden = !reason && !failed;
 }
 
+/** A step failed: its node flinches once (the badge or note says it in words). */
+function flinch(node) {
+  if (!reducedMotion.matches) playOnce(node, "is-flinching");
+}
+
+/** The turn just finished, seen live: hold the stage a moment and celebrate. */
+function celebrate(stage) {
+  stage.lingerUntil = Date.now() + LINGER_MS;
+  clearTimeout(stage.lingerTimer);
+  stage.lingerTimer = setTimeout(() => renderAgents(), LINGER_MS + 50);
+  if (!reducedMotion.matches) {
+    playOnce(stage.main, "is-celebrating");
+    playOnce(stage.turn.strip, "is-celebrating");
+  }
+}
+
+/** Live changes worth a moment (and a sound, if enabled). */
+function playMoments(stage, agent) {
+  const was = stage.activity;
+  if (agent.activity !== was) {
+    if (agent.activity === "finished" && was !== null) {
+      celebrate(stage);
+      playCue("finished");
+    } else if (agent.activity === "waiting_input") {
+      playCue("waiting");
+    }
+  }
+  if (agent.failed_steps > stage.failedSteps) {
+    playCue("failure");
+    // The main agent flinches only for its own failures; a subagent's failure
+    // flinches the subagent (see updateSubNode).
+    if (!agent.last_failure_agent) flinch(stage.main);
+  }
+}
+
 function updateStage(stage, agent, animate) {
   const selected = agent.session_id === state.selected;
   const project = projectName(agent.cwd);
   if (animate && agent.activity !== stage.activity && ANNOUNCEMENTS[agent.activity]) {
     announce(ANNOUNCEMENTS[agent.activity](project));
   }
+  if (animate) playMoments(stage, agent);
+  if (agent.activity !== "finished") stage.lingerUntil = 0; // a new turn started
   stage.activity = agent.activity;
   if (animate && agent.failed_steps > stage.failedSteps) {
     announce(`${project}: ${failureText(agent)}`);
@@ -576,6 +897,8 @@ function updateStage(stage, agent, animate) {
   stage.mainModel.textContent = badge;
   stage.mainModel.title = badge;
   stage.mainModel.hidden = !badge;
+  updateBubble(stage.mainBubble, agent.detail, agent.activity, animate);
+  updateTurnStrip(stage.turn, agent.turn, animate);
 
   for (const sub of agent.subagents) {
     let entry = stage.subs.get(sub.agent_id);
@@ -963,6 +1286,24 @@ wideScreen.addEventListener("change", () => {
   openTimelineDialog();
 });
 
+dom.soundToggle.addEventListener("click", () => {
+  const enabled = !sound.enabled;
+  setSound(enabled);
+  writeSoundPreference(enabled);
+  if (enabled) {
+    audioContext(); // this click is the gesture that unlocks audio
+    sound.lastAt = 0;
+    playCue("finished"); // so you hear what "on" sounds like
+  }
+});
+
+// Remembered as on: audio still needs a gesture, so unlock it on the first one.
+setSound(readSoundPreference());
+for (const type of ["pointerdown", "keydown"]) {
+  document.addEventListener(type, () => sound.enabled && audioContext(), { once: true });
+}
+
 connectStream();
 setInterval(refreshAgents, REFRESH_INTERVAL_MS);
 setInterval(updateRelativeTimes, CLOCK_INTERVAL_MS);
+setInterval(tickTurnClocks, 1_000);
