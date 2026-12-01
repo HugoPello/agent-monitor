@@ -1319,7 +1319,8 @@ body:not([data-view="office"]) .office-room {
   display: block;
 }
 
-.desk-unit[data-activity="delegating"] .pose-delegating {
+.desk-unit[data-activity="delegating"] .pose-delegating,
+.desk-unit[data-activity="delegating"] .scr-left-ok {
   display: block;
 }
 

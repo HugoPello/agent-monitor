@@ -865,11 +865,16 @@ function createDeskScene({ hasLamp }) {
 
   // Left monitor when main agent turns right to delegate.
   const monLeft = svgEl("g", "px-monitor-left");
+  const scrLeftOk = svgEl("g", "px-scr scr-left-ok");
+  scrLeftOk.append(pxRect(14, 21, 4, 1, "var(--busy)"));
+  const scrLeftFail = svgEl("g", "px-scr scr-fail");
+  scrLeftFail.append(pxRect(13, 20, 6, 1, "var(--fail)"), pxRect(13, 22, 4, 1, "var(--fail)"));
   monLeft.append(
     pxRect(11, 18, 10, 8, "var(--desk-edge)"),
     pxRect(12, 19, 8, 6, "var(--screen-bg)"),
     pxRect(14, 26, 4, 1, "var(--muted)"),
-    pxRect(14, 21, 4, 1, "var(--busy)"),
+    scrLeftOk,
+    scrLeftFail,
   );
 
   // Foreground desk props per activity.
@@ -1353,7 +1358,17 @@ function updateStage(stage, agent, liveChange) {
   stage.officeMainModel.textContent = badge;
   stage.officeMainModel.title = badge;
   stage.officeMainModel.hidden = !badge;
-  const subFailedTotal = agent.subagents.reduce((sum, sub) => sum + sub.failed_steps, 0);
+  const turnStartMs = agent.turn?.started_at ? new Date(agent.turn.started_at).getTime() : null;
+  const subFailedTotal = agent.subagents.reduce((sum, sub) => {
+    if (
+      turnStartMs !== null &&
+      Number.isFinite(turnStartMs) &&
+      new Date(sub.last_event_at).getTime() < turnStartMs
+    ) {
+      return sum;
+    }
+    return sum + sub.failed_steps;
+  }, 0);
   const mainFailedSteps = Math.max(0, agent.failed_steps - subFailedTotal);
   stage.officeMainFailBadge.hidden = mainFailedSteps === 0;
   stage.officeMainFailBadge.textContent = `${mainFailedSteps} failed`;
