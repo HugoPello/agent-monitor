@@ -723,6 +723,35 @@ class TestFailures:
 
         assert compute_failures(events).count == 1
 
+    def test_main_failed_steps_excludes_subagent_failures(self) -> None:
+        events = [
+            ev("UserPromptSubmit"),
+            ev("PostToolUseFailure", at=timedelta(seconds=1), agent_id="a1", tool_name="Edit"),
+            ev("PostToolUseFailure", at=timedelta(seconds=2), tool_name="Bash"),
+            ev("Stop", at=timedelta(seconds=3)),
+            ev("UserPromptSubmit", at=timedelta(seconds=10)),
+            ev("PreToolUse", at=timedelta(seconds=11), agent_id="a1", tool_name="Read"),
+            ev("PostToolUseFailure", at=timedelta(seconds=12), tool_name="Bash"),
+        ]
+
+        summary = build_summary("s1", events, T0 + timedelta(seconds=15), STALE_AFTER)
+
+        assert summary.failed_steps == 1
+        assert summary.main_failed_steps == 1
+        assert summary.subagents[0].failed_steps == 1
+
+    def test_main_failed_steps_counts_only_main_in_shared_turn(self) -> None:
+        events = [
+            ev("UserPromptSubmit"),
+            ev("PostToolUseFailure", at=timedelta(seconds=1), agent_id="a1", tool_name="Edit"),
+            ev("PostToolUseFailure", at=timedelta(seconds=2), tool_name="Bash"),
+        ]
+
+        summary = build_summary("s1", events, T0 + timedelta(seconds=5), STALE_AFTER)
+
+        assert summary.failed_steps == 2
+        assert summary.main_failed_steps == 1
+
 
 class TestWaitingReason:
     def summary_of(self, *events: StoredEvent) -> AgentSummary:

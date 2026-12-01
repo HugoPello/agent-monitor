@@ -254,16 +254,20 @@ Contract in `.impeccable/surfaces/`, system documented in `DESIGN.md`.
       `running`, `thinking`, `delegating`, `working`, `waiting_input`, `stale`,
       `ended`, `finished`, `idle`) without DOM rebuilds
 - [x] Shared detail speech bubble, turn strip, failure flinch, crossed visor
-      eyes, `"N failed"` badge, and clickable failure note
+      eyes, `"N failed"` badge (`main_failed_steps` on `AgentSummary`), and
+      clickable failure note
 - [x] Live-only SSE moments: `SubagentStart` walks in from the door,
       `SubagentStop` walks to the main desk carrying a blank paper sheet
       (triggering a green acknowledgment ring) and exits through the door
       before folding past four done subagents (`+N done`), `Finished` lingers
-      5 s celebrating, and `Ended` turns off the lamp and walks out
+      5 s celebrating, and `Ended` turns off the lamp and walks out;
+      in-flight walkers clean up on reorder, collapse, view switch, and
+      animation cancel
 - [x] Performance and accessibility: `transform`/`opacity`-only animations,
       infinite animations paused on hidden tab (`visibilitychange`),
       `prefers-reduced-motion` static poses, WCAG AA contrast in dark and
-      light themes, responsive 390 px mobile layout with zero horizontal overflow
-- [x] Verified visually in headless Chrome via CDP (dark, light, 390 px mobile,
-      Flow non-regression, reduced motion, live delivery walk) and reviewed in
-      read-only intermediate passes (Gemini 4 Neon) and final pass (Claude Opus 5.5)
+      light themes, dynamic drawer offset (`--topbar-height`), and responsive
+      390 px mobile layout with zero horizontal overflow
+- [x] Verified locally via headless Chrome CDP captures and read-only reviews
+      by Gemini 4 Neon (two intermediate passes) and Claude Opus 5.5 (final
+      pass, all findings verified and fixed)

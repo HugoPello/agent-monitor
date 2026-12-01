@@ -1622,11 +1622,11 @@ body.is-paused :is(
 .anim-work { animation: office-work 1.2s steps(2) infinite; }
 
 @media (max-width: 720px) {
-  .layout {
+  body[data-view="office"] .layout {
     padding: 14px;
   }
 
-  .stage {
+  body[data-view="office"] .stage {
     padding: 12px 14px 14px;
   }
 

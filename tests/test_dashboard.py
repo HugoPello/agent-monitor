@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from agent_monitor.api import STATIC_DIR, create_app
 from agent_monitor.config import Settings
+from agent_monitor.status import Activity
 
 
 @pytest.fixture
@@ -41,6 +42,15 @@ def test_styles_define_office_view() -> None:
     assert ".office-room" in source
     assert ".pixel-scene" in source
     assert "animation-play-state: paused" in source
+    assert '.desk-unit[data-state="done"]' in source
+    assert ".pose-flinch" in source
+
+
+@pytest.mark.parametrize("activity", list(Activity))
+def test_styles_define_office_pose_for_every_activity(activity: Activity) -> None:
+    source = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+
+    assert f'.desk-unit[data-activity="{activity.value}"]' in source
 
 
 def test_app_js_persists_view_and_pauses_hidden_tab() -> None:

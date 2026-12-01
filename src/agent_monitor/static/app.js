@@ -1059,7 +1059,7 @@ function walkSubagentIn(stage, entry) {
     stage.officeWalkers.append(walker);
     doorActive = true;
     adjustDoorCount(stage, "entering", 1);
-    playOnce(walker, "is-walking-in", finish);
+    playOnce(walker, "is-walking-in", finish, walker, finish);
   });
 }
 
@@ -1105,18 +1105,24 @@ function walkSubagentDelivery(stage, entry) {
     walker = createWalkerSprite("var(--done)", true);
     setWalkerMove(walker, deskPt, mainPt, 1, 1);
     stage.officeWalkers.append(walker);
-    playOnce(walker, "is-walking-deliver", () => {
-      if (!active || !stage.item.isConnected || !canAnimateOffice()) {
-        finish(false);
-        return;
-      }
-      playOnce(stage.officeMainRing, "is-receiving");
-      walker.classList.remove("is-carrying-paper");
-      doorActive = true;
-      adjustDoorCount(stage, "exiting", 1);
-      setWalkerMove(walker, mainPt, doorPt, 1, 0);
-      playOnce(walker, "is-walking-exit", () => finish(true));
-    });
+    playOnce(
+      walker,
+      "is-walking-deliver",
+      () => {
+        if (!active || !stage.item.isConnected || !canAnimateOffice()) {
+          finish(false);
+          return;
+        }
+        playOnce(stage.officeMainRing, "is-receiving");
+        walker.classList.remove("is-carrying-paper");
+        doorActive = true;
+        adjustDoorCount(stage, "exiting", 1);
+        setWalkerMove(walker, mainPt, doorPt, 1, 0);
+        playOnce(walker, "is-walking-exit", () => finish(true), walker, cancel);
+      },
+      walker,
+      cancel,
+    );
   });
 }
 
@@ -1156,7 +1162,7 @@ function exitMainAgent(stage) {
     stage.officeWalkers.append(walker);
     doorActive = true;
     adjustDoorCount(stage, "exiting", 1);
-    playOnce(walker, "is-walking-exit", finish);
+    playOnce(walker, "is-walking-exit", finish, walker, finish);
   });
 }
 
@@ -1388,7 +1394,7 @@ const pendingAnimations = new WeakMap(); // element -> { stop, className } still
  * its animation later. A cancelled animation (its element was hidden, or
  * motion was reduced mid-way) cleans up too, without running `then`.
  */
-function playOnce(element, className, then, animated = element) {
+function playOnce(element, className, then, animated = element, onAbort = null) {
   pendingAnimations.get(element)?.stop();
   void element.getBoundingClientRect(); // restart it if it was already playing
   const stop = () => {
@@ -1403,7 +1409,9 @@ function playOnce(element, className, then, animated = element) {
     then?.();
   };
   const onCancel = (e) => {
-    if (e.target === animated) stop();
+    if (e.target !== animated) return;
+    stop();
+    onAbort?.();
   };
   pendingAnimations.set(element, { stop, className });
   animated.addEventListener("animationend", onEnd);
@@ -1637,18 +1645,7 @@ function updateStage(stage, agent, liveChange) {
   stage.officeMainModel.textContent = badge;
   stage.officeMainModel.title = badge;
   stage.officeMainModel.hidden = !badge;
-  const turnStartMs = agent.turn?.started_at ? new Date(agent.turn.started_at).getTime() : null;
-  const subFailedTotal = agent.subagents.reduce((sum, sub) => {
-    if (
-      turnStartMs !== null &&
-      Number.isFinite(turnStartMs) &&
-      new Date(sub.last_event_at).getTime() < turnStartMs
-    ) {
-      return sum;
-    }
-    return sum + sub.failed_steps;
-  }, 0);
-  const mainFailedSteps = Math.max(0, agent.failed_steps - subFailedTotal);
+  const mainFailedSteps = agent.main_failed_steps ?? 0;
   stage.officeMainFailBadge.hidden = mainFailedSteps === 0;
   stage.officeMainFailBadge.textContent = `${mainFailedSteps} failed`;
   stage.officeMain.classList.toggle("has-failed", mainFailedSteps > 0);
@@ -1721,11 +1718,12 @@ const resizeObserver = new ResizeObserver((entries) => {
 });
 
 /** Put `items` in `list` in this order, moving nodes only when it changed. */
-function syncList(list, items) {
+function syncList(list, items, onBeforeReorder = null) {
   // Moving a node restarts its CSS animations, so leave a list alone when
   // its order is already right.
   const current = list.children;
   if (items.length !== current.length || items.some((item, i) => item !== current[i])) {
+    onBeforeReorder?.();
     list.replaceChildren(...items);
   }
 }
@@ -1765,7 +1763,15 @@ function renderAgents(animate = false) {
     stage.item.classList.toggle("rest-row", atRest);
     (atRest ? resting : live).push(stage.item);
   }
-  syncList(dom.agentList, live);
+  syncList(dom.agentList, live, () => {
+    for (const item of live) {
+      const stage = state.stages.get(item.dataset.sessionId);
+      if (stage?.officeWalkersActive.size) {
+        cancelOfficeWalkers(stage);
+        collapseDone(stage, state.agents.get(stage.sessionId)?.subagents || []);
+      }
+    }
+  });
   syncList(dom.restList, resting);
 
   dom.empty.hidden = agents.length > 0;
@@ -2111,6 +2117,17 @@ dom.viewSwitch.addEventListener("click", (e) => {
   if (!button) return;
   setView(button.dataset.view, true);
 });
+
+// Keep the wide-screen drawer aligned below the top bar even if chips wrap.
+const topbar = document.querySelector(".topbar");
+if (topbar) {
+  const syncTopbarHeight = () => {
+    const height = Math.ceil(topbar.getBoundingClientRect().height);
+    if (height > 0) document.documentElement.style.setProperty("--topbar-height", `${height}px`);
+  };
+  new ResizeObserver(syncTopbarHeight).observe(topbar);
+  syncTopbarHeight();
+}
 
 // Remembered view and sound settings (sound still unlocks on first gesture).
 setView(readViewPreference());
