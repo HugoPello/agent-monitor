@@ -14,6 +14,15 @@
   --reticle: rgb(148 163 184 / 0.07);
   --panel: #0c121b;
   --node: #0f1824;
+  --floor: #0a1019;
+  --desk: #162233;
+  --desk-top: #1e2f46;
+  --desk-edge: #0c1420;
+  --screen-bg: #08121d;
+  --skin: #e2ecf7;
+  --paper: #eef5fc;
+  --suit: #253852;
+  --suit-shade: #1a283d;
   --line: #1a2533;
   --text: #dbe7f3;
   --muted: #8293a8;
@@ -37,6 +46,15 @@
     --reticle: rgb(15 23 42 / 0.07);
     --panel: #ffffff;
     --node: #f8fafc;
+    --floor: #eef3f8;
+    --desk: #d8e2ee;
+    --desk-top: #cbd7e6;
+    --desk-edge: #b4c4d8;
+    --screen-bg: #152233;
+    --skin: #1e293b;
+    --paper: #ffffff;
+    --suit: #475d78;
+    --suit-shade: #33465e;
     --line: #d9e2ec;
     --text: #0f1b2a;
     --muted: #556578;
@@ -101,10 +119,11 @@ button {
   top: 0;
   z-index: 2;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 20px;
-  height: var(--topbar-height);
-  padding: 0 24px;
+  gap: 10px 16px;
+  min-height: var(--topbar-height);
+  padding: 8px 24px;
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(6px);
@@ -123,6 +142,47 @@ button {
 
 .brand-mark {
   color: var(--busy);
+}
+
+.view-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.view-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 4px 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: 500 12px var(--mono);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.view-btn:hover {
+  color: var(--text);
+}
+
+.view-btn[aria-pressed="true"] {
+  border-color: var(--busy);
+  background: transparent;
+  color: var(--busy);
+}
+
+@media (pointer: coarse) {
+  .view-btn {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
 }
 
 .summary {
@@ -299,7 +359,7 @@ button {
 /* ---- Activity colours -------------------------------------------------- */
 
 /* :where() has zero specificity, so the [data-activity] rules below win. */
-:where(.node, .link, .stage, .rest-row) {
+:where(.node, .link, .stage, .rest-row, .desk-unit) {
   --act: var(--rest);
 }
 
@@ -510,21 +570,32 @@ button {
 
 @media (max-width: 700px) {
   .topbar {
-    flex-wrap: wrap;
-    height: auto;
-    min-height: var(--topbar-height);
     padding: 10px 16px;
-    row-gap: 8px;
+    gap: 8px 10px;
   }
 
-  .summary {
-    order: 3;
-    width: 100%;
-    margin-left: 0;
+  .brand {
+    order: 1;
+  }
+
+  .sound-toggle {
+    order: 2;
+    margin-left: auto;
   }
 
   .connection {
-    margin-left: auto;
+    order: 3;
+    margin-left: 0;
+  }
+
+  .view-switch {
+    order: 4;
+  }
+
+  .summary {
+    order: 5;
+    width: 100%;
+    margin-left: 0;
   }
 }
 
@@ -988,12 +1059,444 @@ button {
   display: none;
 }
 
-/* In a rest row the stage's flow, title and notes are not shown. */
+/* In a rest row the stage's flow, office room, title and notes are not shown. */
 .rest-row .flow,
+.rest-row .office-room,
 .rest-row .stage-title,
 .rest-row .stage-notes,
 .rest-row .turn {
   display: none;
+}
+
+/* ---- Office view ------------------------------------------------------- */
+
+body[data-view="office"] .flow {
+  display: none;
+}
+
+body:not([data-view="office"]) .office-room {
+  display: none;
+}
+
+.office-room {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: end;
+  margin-top: 14px;
+  padding: 16px 16px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background:
+    linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--line) 22%, transparent) 100%),
+    radial-gradient(color-mix(in srgb, var(--line) 55%, transparent) 1px, transparent 1px) 0 0 / 16px 16px,
+    var(--floor);
+}
+
+.office-room.solo {
+  grid-template-columns: minmax(220px, 300px) minmax(0, 1fr) auto;
+}
+
+.sub-floor {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.desk-unit {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--act) 45%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--node) 92%, transparent);
+  transition: border-color 0.3s;
+}
+
+.desk-unit.is-main {
+  box-shadow: 0 8px 22px -12px color-mix(in srgb, var(--act) calc(var(--glow) * 100%), transparent);
+}
+
+.desk-unit.is-sub {
+  flex: 0 1 168px;
+  min-width: 142px;
+  max-width: 210px;
+  padding: 9px 10px;
+}
+
+.desk-unit[data-activity="stale"] {
+  border-style: dashed;
+}
+
+.desk-unit.has-failed {
+  border-color: color-mix(in srgb, var(--fail) 75%, var(--line));
+}
+
+.desk-unit.is-faded {
+  border-color: var(--line);
+}
+
+/* Waiting for you is the only element that pulses. */
+.desk-unit[data-activity="waiting_input"]::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 2px solid var(--wait);
+  pointer-events: none;
+  animation: office-wait-pulse 1.8s ease-out infinite;
+}
+
+@keyframes office-wait-pulse {
+  from {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  to {
+    transform: scale(1.05, 1.08);
+    opacity: 0;
+  }
+}
+
+.office-room .bubble {
+  grid-area: auto;
+  align-self: stretch;
+  max-width: 100%;
+  text-align: center;
+}
+
+.office-room .bubble .bubble-text {
+  margin: 0 auto;
+}
+
+.office-room .bubble::before {
+  top: auto;
+  bottom: -5px;
+  left: 50%;
+  margin-left: -4px;
+  border-top: 0;
+  border-left: 0;
+  border-right: inherit;
+  border-bottom: inherit;
+}
+
+.pixel-scene {
+  display: block;
+  width: 112px;
+  height: 84px;
+  overflow: visible;
+  shape-rendering: crispEdges;
+}
+
+.desk-unit.is-sub .pixel-scene {
+  width: 96px;
+  height: 72px;
+}
+
+.desk-info {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  text-align: center;
+}
+
+.desk-kind {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--muted);
+  font: 500 10.5px var(--mono);
+  letter-spacing: 0.14em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.desk-activity {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--act);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-unit:is([data-activity="idle"], [data-activity="ended"]):not([data-state="done"]) .desk-activity {
+  color: var(--muted);
+}
+
+.desk-unit .node-model {
+  max-width: 100%;
+}
+
+.desk-unit .node-fail {
+  position: static;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--fail) 50%, var(--line));
+  background: color-mix(in srgb, var(--fail) 8%, transparent);
+}
+
+.door-bay {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 4px;
+}
+
+.door-svg {
+  width: 40px;
+  height: 76px;
+  shape-rendering: crispEdges;
+}
+
+.door-label {
+  color: var(--muted);
+  font: 500 10px var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* Single-SVG pose & screen layers: CSS swaps <g> visibility without DOM rebuilds. */
+.px-pose,
+.px-prop,
+.px-scr,
+.px-lamp-off,
+.px-monitor-left,
+.px-eyes-x {
+  display: none;
+}
+
+.desk-unit:is([data-activity="idle"], [data-activity="ended"]):not([data-state="done"]) .px-lamp-on {
+  display: none;
+}
+
+.desk-unit:is([data-activity="idle"], [data-activity="ended"]):not([data-state="done"]) .px-lamp-off {
+  display: block;
+}
+
+.desk-unit[data-activity="delegating"] .px-monitor-right {
+  display: none;
+}
+
+.desk-unit[data-activity="delegating"] .px-monitor-left {
+  display: block;
+}
+
+.desk-unit[data-activity="coding"] .pose-coding,
+.desk-unit[data-activity="coding"] .prop-coding,
+.desk-unit[data-activity="coding"] .scr-code {
+  display: block;
+}
+
+.desk-unit[data-activity="researching"] .pose-researching,
+.desk-unit[data-activity="researching"] .prop-researching,
+.desk-unit[data-activity="researching"] .scr-default {
+  display: block;
+}
+
+.desk-unit[data-activity="running"] .pose-running,
+.desk-unit[data-activity="running"] .scr-term {
+  display: block;
+}
+
+.desk-unit[data-activity="thinking"] .pose-thinking,
+.desk-unit[data-activity="thinking"] .scr-default {
+  display: block;
+}
+
+.desk-unit[data-activity="delegating"] .pose-delegating {
+  display: block;
+}
+
+.desk-unit[data-activity="working"] .pose-working,
+.desk-unit[data-activity="working"] .prop-working,
+.desk-unit[data-activity="working"] .scr-default {
+  display: block;
+}
+
+.desk-unit[data-activity="waiting_input"] .pose-waiting,
+.desk-unit[data-activity="waiting_input"] .scr-default {
+  display: block;
+}
+
+.desk-unit[data-activity="stale"] .pose-stale,
+.desk-unit[data-activity="stale"] .scr-off {
+  display: block;
+}
+
+.desk-unit[data-activity="finished"] .pose-finished,
+.desk-unit[data-activity="finished"] .scr-done {
+  display: block;
+}
+
+.desk-unit[data-activity="idle"] .pose-idle,
+.desk-unit[data-activity="idle"] .scr-off {
+  display: block;
+}
+
+.desk-unit[data-activity="ended"]:not([data-state="done"]) .pose-ended,
+.desk-unit[data-activity="ended"]:not([data-state="done"]) .scr-off {
+  display: block;
+}
+
+/* Settled done subagent: empty chair + green check on monitor. */
+.desk-unit[data-state="done"] .pose-ended,
+.desk-unit[data-state="done"] .scr-done {
+  display: block;
+}
+
+/* Failure visor and screen alerts. */
+.desk-unit.has-failed:not([data-state="done"]):not([data-activity="ended"]) .px-scr {
+  display: none;
+}
+
+.desk-unit.has-failed:not([data-state="done"]):not([data-activity="ended"]) .scr-fail {
+  display: block;
+}
+
+.desk-unit:is(.is-flinching, .has-failed:not([data-state="done"]):not([data-activity="ended"]):not([data-activity="stale"])) .px-eyes {
+  display: none;
+}
+
+.desk-unit:is(.is-flinching, .has-failed:not([data-state="done"]):not([data-activity="ended"]):not([data-activity="stale"])) .px-eyes-x {
+  display: block;
+}
+
+/* During a live failure flinch on an idle/ended/stale desk, show the startled flinch pose. */
+.desk-unit.is-flinching:is([data-activity="stale"], [data-activity="idle"], [data-activity="ended"]) .px-pose {
+  display: none;
+}
+
+.desk-unit.is-flinching:is([data-activity="stale"], [data-activity="idle"], [data-activity="ended"]) .pose-flinch {
+  display: block;
+}
+
+.desk-unit.is-flinching {
+  animation: office-flinch 0.55s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+@keyframes office-flinch {
+  20% { transform: translateX(-3px); }
+  40% { transform: translateX(3px); }
+  60% { transform: translateX(-2px); }
+  80% { transform: translateX(1px); }
+}
+
+/* Office pose animations (transform & opacity only). */
+@keyframes office-type-l {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(2px); }
+}
+
+@keyframes office-type-r {
+  0%, 100% { transform: translateY(2px); }
+  50% { transform: translateY(0); }
+}
+
+@keyframes office-wave {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes office-page {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(2px); }
+}
+
+@keyframes office-think {
+  0%, 100% { transform: translateY(0); opacity: 0.55; }
+  50% { transform: translateY(-2px); opacity: 1; }
+}
+
+@keyframes office-zzz {
+  0% { transform: translate(0, 0); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translate(4px, -6px); opacity: 0; }
+}
+
+@keyframes office-stretch {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+@keyframes office-cursor {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.2; }
+}
+
+@keyframes office-work {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+.anim-type-l { animation: office-type-l 0.36s steps(2) infinite; }
+.anim-type-r { animation: office-type-r 0.36s steps(2) infinite; }
+.anim-wave { animation: office-wave 0.9s steps(2) infinite; }
+.anim-page { animation: office-page 1.1s steps(2) infinite; }
+.anim-think { animation: office-think 1.4s ease-in-out infinite; }
+.anim-zzz { animation: office-zzz 2.2s steps(4) infinite; }
+.anim-stretch { animation: office-stretch 0.8s steps(2) infinite; }
+.anim-cursor { animation: office-cursor 0.9s steps(2) infinite; }
+.anim-work { animation: office-work 1.2s steps(2) infinite; }
+
+@media (max-width: 720px) {
+  .layout {
+    padding: 14px;
+  }
+
+  .stage {
+    padding: 12px 14px 14px;
+  }
+
+  .office-room,
+  .office-room.solo {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .sub-floor {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+    gap: 10px;
+    align-items: stretch;
+  }
+
+  .desk-unit.is-sub {
+    flex: none;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .door-bay {
+    flex-direction: row;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-top: 8px;
+    padding-bottom: 0;
+    border-top: 1px dashed var(--line);
+  }
+
+  .door-svg {
+    width: 24px;
+    height: 46px;
+  }
 }
 
 /* ---- Timeline ---------------------------------------------------------- */
@@ -1362,14 +1865,30 @@ body:has(.timeline:modal) {
   .face-zz,
   .bubble-text,
   .count-value,
-  .turn-time {
+  .turn-time,
+  .desk-unit,
+  .desk-unit::after,
+  .anim-type-l,
+  .anim-type-r,
+  .anim-wave,
+  .anim-page,
+  .anim-think,
+  .anim-zzz,
+  .anim-stretch,
+  .anim-cursor,
+  .anim-work {
     animation: none !important;
     transition: none !important;
   }
 
   .packet,
-  .packet-back {
+  .packet-back,
+  .desk-unit[data-activity="waiting_input"]::after {
     display: none;
+  }
+
+  .pose-stale .anim-zzz {
+    opacity: 1;
   }
 
   .toggle-chevron {

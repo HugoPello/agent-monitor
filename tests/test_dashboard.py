@@ -21,7 +21,25 @@ def test_root_serves_dashboard_html(client: TestClient) -> None:
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert 'id="agent-list"' in response.text
+    assert 'id="view-switch"' in response.text
+    assert 'data-view="flow"' in response.text
+    assert 'data-view="office"' in response.text
     assert "/static/app.js" in response.text
+
+
+def test_view_switcher_is_accessible(client: TestClient) -> None:
+    response = client.get("/")
+
+    assert 'role="group"' in response.text
+    assert 'aria-pressed="true"' in response.text
+    assert 'aria-pressed="false"' in response.text
+
+
+def test_styles_define_office_view() -> None:
+    source = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+
+    assert ".office-room" in source
+    assert ".pixel-scene" in source
 
 
 @pytest.mark.parametrize(
