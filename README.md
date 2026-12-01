@@ -9,13 +9,13 @@ See every session at a glance: what it is doing right now, which subagents
 it delegated to (across Claude, Gemini/Antigravity, OpenCode, and others),
 what failed, and when it is waiting for you.
 
-![agent-monitor dashboard: four sessions from Claude and Gemini work at once; one delegates to three subagents, one of them fails a step, the session asks for a permission, then everything finishes](docs/demo.gif)
+![agent-monitor dashboard: two sessions work at once; one delegates to two subagents, one of them fails a step, the session asks for a permission, then both finish](docs/demo.gif)
 
-*Four sessions work at once, each labelled with its provider and model. One
-hands work to three subagents: work streams along each flow while they run,
-a failed test run is marked on the subagent that failed, and the session
-stops for a permission before it finishes. The others research, code and run
-commands on their own, and fold into "At rest" as they finish. The data is
+*Two sessions work at once, each labelled with its provider and model. One
+hands work to two subagents: work streams along each flow while they run, a
+failed test run is marked on the subagent that failed, and the session stops
+for a permission before it finishes. The other thinks, searches, runs
+commands and writes code on its own, then folds into "At rest". The data is
 made up, from [`scripts/demo.py`](scripts/demo.py).*
 
 ## Features
@@ -152,8 +152,8 @@ macOS and Linux, but it has only been tried on Windows.
 
 ### Try it without Claude Code
 
-In a second terminal, replay four fictional sessions working at the same time,
-plus one already ended (about 35 seconds):
+In a second terminal, replay two fictional sessions working at the same time,
+plus one already ended (about 40 seconds):
 
 ```bash
 python scripts/demo.py             # --speed 2 for faster, --speed 0 for instant

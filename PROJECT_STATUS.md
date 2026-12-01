@@ -231,9 +231,10 @@ Contract in `.impeccable/surfaces/`, system documented in `DESIGN.md`.
 ## Docs — Multi-agent demo (`docs/demo-multi-agent`)
 
 - [x] `scripts/demo.py` written as one track per session, interleaved by time:
-      four live sessions at once (Claude Opus/Sonnet/Haiku and Gemini via
-      Antigravity) plus one ended; a second prompt brings a finished session back
+      two live sessions at once (Claude Opus and Gemini via Antigravity) plus
+      one ended, paced so each state is held long enough to read
 - [x] Covers subagents in parallel, a failure and retry, a permission prompt,
       thinking, research, coding, commands, provider/model badges and "At rest"
-- [x] `tests/test_demo.py`: end state of all five sessions, sessions overlap
-- [x] `docs/demo.gif` re-recorded from the script (960 px, ~35 s, 2.4 MB)
+- [x] `tests/test_demo.py`: end state of all three sessions, sessions overlap
+- [x] `docs/demo.gif` re-recorded from the script at normal speed (960 px,
+      ~47 s, 1.1 MB); a first cut with four sessions was too busy
