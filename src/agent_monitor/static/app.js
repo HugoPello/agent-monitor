@@ -628,6 +628,14 @@ function writeViewPreference(view) {
   }
 }
 
+function stopAllOfficeWalkers() {
+  for (const stage of state.stages.values()) cancelOfficeWalkers(stage);
+  for (const agent of state.agents.values()) {
+    const stage = state.stages.get(agent.session_id);
+    if (stage) collapseDone(stage, agent.subagents);
+  }
+}
+
 function setView(view, remember = false) {
   const next = view === "office" ? "office" : "flow";
   state.view = next;
@@ -639,17 +647,16 @@ function setView(view, remember = false) {
   if (next === "flow") {
     let endedSkipped = false;
     for (const stage of state.stages.values()) {
-      cancelOfficeWalkers(stage);
       if (stage.activity === "ended" && stage.lingerUntil > 0) {
         stage.lingerUntil = 0;
         clearTimeout(stage.lingerTimer);
         endedSkipped = true;
       }
     }
+    stopAllOfficeWalkers();
     if (endedSkipped) renderAgents();
     for (const agent of state.agents.values()) {
       const stage = state.stages.get(agent.session_id);
-      if (stage) collapseDone(stage, agent.subagents);
       if (!isAtRest(agent) && stage) drawLinks(stage);
     }
   }
@@ -662,12 +669,7 @@ function canAnimateOffice() {
 function syncVisibilityPause() {
   const paused = document.hidden;
   document.body.classList.toggle("is-paused", paused);
-  if (!paused) return;
-  for (const stage of state.stages.values()) cancelOfficeWalkers(stage);
-  for (const agent of state.agents.values()) {
-    const stage = state.stages.get(agent.session_id);
-    if (stage) collapseDone(stage, agent.subagents);
-  }
+  if (paused) stopAllOfficeWalkers();
 }
 
 function pxRect(x, y, width, height, fill, className) {
@@ -1073,7 +1075,7 @@ function walkSubagentDelivery(stage, entry) {
     if (!active) return;
     active = false;
     release();
-    if (entry.cancelOfficeWalk === finish) entry.cancelOfficeWalk = null;
+    if (entry.cancelOfficeWalk === cancel) entry.cancelOfficeWalk = null;
     if (doorActive) adjustDoorCount(stage, "exiting", -1);
     if (walker) pendingAnimations.get(walker)?.stop();
     walker?.remove();
@@ -1084,8 +1086,9 @@ function walkSubagentDelivery(stage, entry) {
     collapseDone(stage, subs);
     fadeLater(entry, completed ? FADE_AFTER_MS : 0);
   };
-  const release = startOfficeWalk(stage, () => finish(false));
-  entry.cancelOfficeWalk = () => finish(false);
+  const cancel = () => finish(false);
+  const release = startOfficeWalk(stage, cancel);
+  entry.cancelOfficeWalk = cancel;
 
   requestAnimationFrame(() => {
     if (!active || !stage.item.isConnected || !canAnimateOffice()) {
@@ -1118,6 +1121,7 @@ function walkSubagentDelivery(stage, entry) {
 }
 
 function exitMainAgent(stage) {
+  stage.cancelMainExit?.();
   stage.lingerUntil = Date.now() + ENDED_EXIT_MS;
   clearTimeout(stage.lingerTimer);
   stage.lingerTimer = setTimeout(() => renderAgents(), ENDED_EXIT_MS + 50);
@@ -1128,11 +1132,13 @@ function exitMainAgent(stage) {
     if (!active) return;
     active = false;
     release();
+    if (stage.cancelMainExit === finish) stage.cancelMainExit = null;
     if (doorActive) adjustDoorCount(stage, "exiting", -1);
     if (walker) pendingAnimations.get(walker)?.stop();
     walker?.remove();
   };
   const release = startOfficeWalk(stage, finish);
+  stage.cancelMainExit = finish;
 
   requestAnimationFrame(() => {
     if (!active || !stage.item.isConnected || !canAnimateOffice()) {
@@ -1266,6 +1272,7 @@ function createStage(sessionId) {
     officeDoorScene,
     officeWalkers,
     officeWalkersActive: new Set(),
+    cancelMainExit: null,
     doorInCount: 0,
     doorOutCount: 0,
     turn,
@@ -1585,11 +1592,12 @@ function updateStage(stage, agent, liveChange) {
   if (animate && agent.activity !== stage.activity && ANNOUNCEMENTS[agent.activity]) {
     announce(ANNOUNCEMENTS[agent.activity](project));
   }
-  if (animate) playMoments(stage, agent);
-  if (agent.activity !== "finished" && agent.activity !== "ended") {
-    stage.lingerUntil = 0; // a new turn started: no moment to finish
+  if (agent.activity !== stage.activity) {
+    stage.lingerUntil = 0; // state changed: clear any previous linger/exit walk
     clearTimeout(stage.lingerTimer);
+    stage.cancelMainExit?.();
   }
+  if (animate) playMoments(stage, agent);
   stage.activity = agent.activity;
   if (animate && agent.failed_steps > stage.failedSteps) {
     announce(`${project}: ${failureText(agent)}`);
@@ -1749,6 +1757,10 @@ function renderAgents(animate = false) {
   for (const agent of agents) {
     const stage = state.stages.get(agent.session_id);
     const atRest = isAtRest(agent);
+    if (atRest && stage.officeWalkersActive.size > 0) {
+      cancelOfficeWalkers(stage);
+      collapseDone(stage, agent.subagents);
+    }
     stage.item.classList.toggle("stage", !atRest);
     stage.item.classList.toggle("rest-row", atRest);
     (atRest ? resting : live).push(stage.item);
@@ -2105,6 +2117,9 @@ setView(readViewPreference());
 setSound(readSoundPreference());
 syncVisibilityPause();
 document.addEventListener("visibilitychange", syncVisibilityPause);
+reducedMotion.addEventListener("change", () => {
+  if (reducedMotion.matches) stopAllOfficeWalkers();
+});
 for (const type of ["pointerdown", "keydown"]) {
   document.addEventListener(type, () => sound.enabled && unlockAudio(), { once: true });
 }

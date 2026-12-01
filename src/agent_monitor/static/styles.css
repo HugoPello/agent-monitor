@@ -1326,10 +1326,6 @@ body:not([data-view="office"]) .office-room {
   letter-spacing: 0.04em;
 }
 
-.desk-unit:is(.is-arriving, .is-returning) .px-pose {
-  display: none;
-}
-
 .office-walkers {
   position: absolute;
   inset: 0;
@@ -1410,7 +1406,9 @@ body:not([data-view="office"]) .office-room {
   animation: office-walk-move 0.8s cubic-bezier(0.4, 0, 0.6, 1) forwards;
 }
 
-/* Pause endless animations while the tab is hidden to save CPU. */
+/* Pause endless animations while the tab is hidden to save CPU.
+   Pseudo-elements (::after) cannot live inside :is() per CSS Selectors L4. */
+body.is-paused .desk-unit[data-activity="waiting_input"]::after,
 body.is-paused :is(
   .node[data-activity="waiting_input"],
   .link-flow,
@@ -1418,7 +1416,6 @@ body.is-paused :is(
   .eye,
   .face-eyes,
   .face-zz,
-  .desk-unit[data-activity="waiting_input"]::after,
   .anim-type-l,
   .anim-type-r,
   .anim-wave,
@@ -1551,6 +1548,11 @@ body.is-paused :is(
   display: block;
 }
 
+/* Placed after pose rules (same specificity) so walking sprites never duplicate seated ones. */
+.desk-unit:is(.is-arriving, .is-returning) .px-pose {
+  display: none;
+}
+
 .desk-unit.is-flinching {
   animation: office-flinch 0.55s cubic-bezier(0.36, 0.07, 0.19, 0.97);
 }
@@ -1647,6 +1649,10 @@ body.is-paused :is(
     flex: none;
     min-width: 0;
     max-width: none;
+  }
+
+  .sub-floor .done-chip {
+    align-self: center;
   }
 
   .door-bay {
