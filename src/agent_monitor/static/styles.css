@@ -1127,6 +1127,34 @@ body:not([data-view="office"]) .office-room {
   box-shadow: 0 8px 22px -12px color-mix(in srgb, var(--act) calc(var(--glow) * 100%), transparent);
 }
 
+.desk-ring {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 2px solid var(--done);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.desk-ring.is-receiving {
+  animation: office-ring-green 0.7s ease-out forwards;
+}
+
+.desk-ring.is-celebrating {
+  animation: office-ring-green 1.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes office-ring-green {
+  from {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  to {
+    transform: scale(1.06, 1.09);
+    opacity: 0;
+  }
+}
+
 .desk-unit.is-sub {
   flex: 0 1 168px;
   min-width: 142px;
@@ -1269,6 +1297,142 @@ body:not([data-view="office"]) .office-room {
   font: 500 10px var(--mono);
   letter-spacing: 0.12em;
   text-transform: uppercase;
+}
+
+.door-bay.is-entering .door-glass {
+  fill: color-mix(in srgb, var(--busy) 24%, var(--floor));
+}
+
+.door-bay.is-entering .door-knob {
+  fill: var(--busy);
+}
+
+.door-bay.is-exiting .door-glass {
+  fill: color-mix(in srgb, var(--done) 22%, var(--floor));
+}
+
+.door-bay.is-exiting .door-knob {
+  fill: var(--done);
+}
+
+.desk-unit.is-returning {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--done) 60%, var(--line));
+}
+
+.return-tag {
+  color: var(--done);
+  font: 500 10.5px var(--mono);
+  letter-spacing: 0.04em;
+}
+
+.desk-unit:is(.is-arriving, .is-returning) .px-pose {
+  display: none;
+}
+
+.office-walkers {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.office-walker {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 44px;
+  height: 44px;
+  will-change: transform, opacity;
+}
+
+.office-walker svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  shape-rendering: crispEdges;
+}
+
+.office-walker.is-facing-right .walker-flip {
+  transform: scaleX(-1);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.office-walker .walker-paper {
+  display: none;
+}
+
+.office-walker.is-carrying-paper .walker-paper {
+  display: block;
+}
+
+@keyframes office-walk-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+@keyframes office-step-l {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1px); }
+}
+
+@keyframes office-step-r {
+  0%, 100% { transform: translateY(-1px); }
+  50% { transform: translateY(0); }
+}
+
+.anim-walk { animation: office-walk-bob 0.38s steps(2) infinite; }
+.anim-step-l { animation: office-step-l 0.38s steps(2) infinite; }
+.anim-step-r { animation: office-step-r 0.38s steps(2) infinite; }
+
+@keyframes office-walk-move {
+  from {
+    transform: translate(var(--from-x), var(--from-y));
+    opacity: var(--from-op, 1);
+  }
+  to {
+    transform: translate(var(--to-x), var(--to-y));
+    opacity: var(--to-op, 1);
+  }
+}
+
+.office-walker.is-walking-in {
+  animation: office-walk-move 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.office-walker.is-walking-deliver {
+  animation: office-walk-move 0.75s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.office-walker.is-walking-exit {
+  animation: office-walk-move 0.8s cubic-bezier(0.4, 0, 0.6, 1) forwards;
+}
+
+/* Pause endless animations while the tab is hidden to save CPU. */
+body.is-paused :is(
+  .node[data-activity="waiting_input"],
+  .link-flow,
+  .packet,
+  .eye,
+  .face-eyes,
+  .face-zz,
+  .desk-unit[data-activity="waiting_input"]::after,
+  .anim-type-l,
+  .anim-type-r,
+  .anim-wave,
+  .anim-page,
+  .anim-think,
+  .anim-zzz,
+  .anim-stretch,
+  .anim-cursor,
+  .anim-work,
+  .anim-walk,
+  .anim-step-l,
+  .anim-step-r
+) {
+  animation-play-state: paused;
 }
 
 /* Single-SVG pose & screen layers: CSS swaps <g> visibility without DOM rebuilds. */
@@ -1869,6 +2033,8 @@ body:has(.timeline:modal) {
   .turn-time,
   .desk-unit,
   .desk-unit::after,
+  .desk-ring,
+  .office-walker,
   .anim-type-l,
   .anim-type-r,
   .anim-wave,
@@ -1877,14 +2043,19 @@ body:has(.timeline:modal) {
   .anim-zzz,
   .anim-stretch,
   .anim-cursor,
-  .anim-work {
+  .anim-work,
+  .anim-walk,
+  .anim-step-l,
+  .anim-step-r {
     animation: none !important;
     transition: none !important;
   }
 
   .packet,
   .packet-back,
-  .desk-unit[data-activity="waiting_input"]::after {
+  .desk-unit[data-activity="waiting_input"]::after,
+  .desk-ring,
+  .office-walkers {
     display: none;
   }
 

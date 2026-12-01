@@ -40,6 +40,14 @@ def test_styles_define_office_view() -> None:
 
     assert ".office-room" in source
     assert ".pixel-scene" in source
+    assert "animation-play-state: paused" in source
+
+
+def test_app_js_persists_view_and_pauses_hidden_tab() -> None:
+    source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+
+    assert "agent-monitor:view" in source
+    assert "visibilitychange" in source
 
 
 @pytest.mark.parametrize(
