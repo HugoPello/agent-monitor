@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
-"""Replay five fictional agent sessions, working at once, against a running agent-monitor.
+"""Replay two fictional agent sessions, working at once, against a running agent-monitor.
 
 Lets anyone see the dashboard working without setting up Claude Code, and
 produces clean data for screenshots and the README's GIF. The projects,
 prompts and paths are made up.
 
-What it shows, in about 35 seconds at normal speed:
+What it shows, in about 40 seconds at normal speed, with each state held
+long enough to read:
 
-- weather-app (Claude Opus) delegates to three subagents that work in
-  parallel. One of them fails a test run, fixes the test and retries. Then
-  the main agent needs a permission before it can finish.
-- portfolio-site (Claude Sonnet) fixes a layout bug and finishes first, rests
-  for a while, then gets a second prompt and comes back to Live.
-- api-gateway (Gemini, as T3 Code reports it) thinks, searches, starts
-  Redis, edits code and runs the tests on its own.
-- docs-site (Claude Haiku) hands a research job to one subagent, searches
-  the web and writes a guide.
+- weather-app (Claude Opus) delegates to two subagents that work in
+  parallel. The test writer fails a test run, fixes the test and retries.
+  Then the main agent needs a permission before it can finish.
+- api-gateway (Gemini, as T3 Code reports it) works alone: it thinks,
+  searches, reads, starts Redis, writes code, runs the tests and finishes.
 - notes-cli has already ended, so the "At rest" list is not empty.
 
 Each session is written as its own track, with pauses measured inside that
@@ -23,7 +20,7 @@ track; ``build_scenario`` interleaves the tracks by time, the way real
 sessions overlap.
 
     python scripts/demo.py                 # real-time-ish pacing
-    python scripts/demo.py --speed 3       # three times faster
+    python scripts/demo.py --speed 2       # twice as fast
     python scripts/demo.py --speed 0       # no pauses (used by the tests)
 
 Standard library only.
@@ -45,23 +42,11 @@ WEATHER = {
     "provider": "claude",
     "model": "opus-5-5",
 }
-PORTFOLIO = {
-    "name": "portfolio-site",
-    "cwd": "/home/dev/projects/portfolio-site",
-    "provider": "claude",
-    "model": "sonnet-5-5",
-}
 GATEWAY = {
     "name": "api-gateway",
     "cwd": "/home/dev/projects/api-gateway",
     "provider": "antigravity",
     "model": "gemini-4-neon",
-}
-DOCS = {
-    "name": "docs-site",
-    "cwd": "/home/dev/projects/docs-site",
-    "provider": "claude",
-    "model": "haiku-5-5",
 }
 NOTES = {
     "name": "notes-cli",
@@ -69,7 +54,7 @@ NOTES = {
     "provider": "claude",
     "model": "sonnet-5-5",
 }
-PROJECTS = (WEATHER, PORTFOLIO, GATEWAY, DOCS, NOTES)
+PROJECTS = (WEATHER, GATEWAY, NOTES)
 
 Beat = tuple[float, dict]  # (pause since the track's previous event, event fields)
 Step = tuple[float, dict, dict]  # (pause before, project, event fields)
@@ -145,37 +130,29 @@ def notes_track() -> list[Beat]:
 
 
 def weather_track() -> list[Beat]:
-    """Three subagents in parallel, one failure and retry, then a permission."""
+    """Two subagents in parallel, one failure and retry, then a permission."""
     helpers = subagent("Explore")
-    docs = subagent("Explore")
     tests = subagent("general-purpose")
     pytest_forecast = "pytest tests/test_forecast.py -q"
     return [
         (0.0, start()),
-        (0.8, prompt("Add a 5-day forecast endpoint with tests")),
-        (1.2, pre("Read", file_path="src/api/routes.py")),
-        (1.0, post("Read")),
-        (0.6, pre("Agent", description="Find existing forecast helpers")),
-        (0.3, spawn(helpers)),
-        (0.6, pre("Agent", description="Check the provider's daily forecast API")),
-        (0.3, spawn(docs)),
-        (0.6, pre("Agent", description="Write tests for GET /forecast")),
-        (0.3, spawn(tests)),
-        (0.4, pre("Grep", helpers, pattern="def get_forecast")),
-        (0.4, pre("WebFetch", docs, url="https://api.example.com/docs/forecast")),
-        (0.4, pre("Read", tests, file_path="tests/conftest.py")),
-        (1.4, post("Grep", helpers)),
-        (0.4, pre("Read", helpers, file_path="src/services/weather.py")),
-        (0.6, post("Read", tests)),
-        (0.4, pre("Write", tests, file_path="tests/test_forecast.py")),
-        (0.8, post("WebFetch", docs)),
-        (1.0, post("Read", helpers)),
-        (0.6, stop("get_forecast() already exists in services/weather.py", helpers)),
-        (1.6, post("Write", tests)),
-        (0.4, pre("Bash", tests, command=pytest_forecast)),
+        (1.0, prompt("Add a 5-day forecast endpoint with tests")),
+        # Delegates two jobs that run in parallel.
+        (2.0, pre("Agent", description="Find existing forecast helpers")),
+        (0.4, spawn(helpers)),
+        (1.2, pre("Agent", description="Write tests for GET /forecast")),
+        (0.4, spawn(tests)),
+        (1.2, pre("Grep", helpers, pattern="def get_forecast")),
+        (1.0, pre("Write", tests, file_path="tests/test_forecast.py")),
+        (2.0, post("Grep", helpers)),
+        (0.8, pre("Read", helpers, file_path="src/services/weather.py")),
+        (2.2, post("Read", helpers)),
+        (1.0, stop("get_forecast() already exists in services/weather.py", helpers)),
+        (1.0, post("Write", tests)),
+        (0.8, pre("Bash", tests, command=pytest_forecast)),
         # The test writer's first run fails; it fixes the test and retries.
         (
-            1.2,
+            2.5,
             failure(
                 "Bash",
                 tests,
@@ -183,94 +160,40 @@ def weather_track() -> list[Beat]:
                 error="1 failed: KeyError 'daily' in test_five_days",
             ),
         ),
-        (0.8, stop("The API returns `daily`, capped at 7 days.", docs)),
-        (0.6, pre("Edit", tests, file_path="tests/test_forecast.py")),
-        (0.8, post("Edit", tests)),
-        (0.4, pre("Bash", tests, command=pytest_forecast)),
-        (2.0, post("Bash", tests)),
-        (0.6, stop("4 tests for GET /forecast, all passing.", tests)),
-        # The three parallel Agent calls return together.
-        (0.4, post("Agent")),
-        (0.1, post("Agent")),
+        (1.5, pre("Edit", tests, file_path="tests/test_forecast.py")),
+        (2.0, post("Edit", tests)),
+        (0.8, pre("Bash", tests, command=pytest_forecast)),
+        (2.5, post("Bash", tests)),
+        (1.0, stop("4 tests for GET /forecast, all passing.", tests)),
+        # The two parallel Agent calls return together.
+        (1.0, post("Agent")),
         (0.1, post("Agent")),
         # It wires the endpoint up and needs a permission to run the suite.
-        (0.8, pre("Edit", file_path="src/api/routes.py")),
-        (1.0, post("Edit")),
-        (0.6, pre("Bash", command="pytest -q")),
-        (0.5, permission("Bash")),
-        (3.5, post("Bash")),
-        (0.8, stop("Added GET /forecast?days=5 with 4 tests, all passing.")),
-    ]
-
-
-def portfolio_track() -> list[Beat]:
-    """A quick fix, a rest, then a second prompt brings it back."""
-    return [
-        (0.0, start()),
-        (0.6, prompt("Fix the contact form layout on mobile")),
-        (1.0, pre("Read", file_path="src/components/ContactForm.tsx")),
-        (1.0, post("Read")),
-        (0.8, pre("Edit", file_path="src/components/ContactForm.module.css")),
-        (1.4, post("Edit")),
-        (0.6, pre("Bash", command="npm test -- ContactForm")),
-        (2.2, post("Bash")),
-        (0.6, stop("The form now stacks its fields below 480px. Tests pass.")),
-        # A second turn after a pause.
-        (9.0, prompt("Now add a dark mode toggle to the header")),
-        (1.2, pre("Grep", pattern="prefers-color-scheme")),
-        (0.8, post("Grep")),
-        (0.5, pre("Edit", file_path="src/components/Header.tsx")),
-        (1.3, post("Edit")),
-        (0.4, pre("Write", file_path="src/hooks/useTheme.ts")),
-        (1.4, post("Write")),
-        (0.8, stop("Added a theme toggle that remembers the choice.")),
+        (1.5, pre("Edit", file_path="src/api/routes.py")),
+        (2.0, post("Edit")),
+        (1.0, pre("Bash", command="pytest -q")),
+        (0.8, permission("Bash")),
+        (4.0, post("Bash")),
+        (1.5, stop("Added GET /forecast?days=5 with 4 tests, all passing.")),
     ]
 
 
 def gateway_track() -> list[Beat]:
-    """Works alone: thinks, searches, runs a container, edits and tests."""
+    """Works alone, one clear state at a time: think, search, run, code, test."""
     return [
         (0.0, start()),
-        (0.6, prompt("Move the rate limiter's counters to Redis")),
-        (2.2, pre("Grep", pattern="type RateLimiter")),
-        (0.8, post("Grep")),
-        (0.4, pre("Read", file_path="internal/ratelimit/limiter.go")),
-        (0.9, post("Read")),
-        (0.5, pre("Bash", command="docker compose up -d redis")),
-        (2.4, post("Bash")),
-        (0.5, pre("Write", file_path="internal/ratelimit/redis_store.go")),
-        (1.4, post("Write")),
-        (0.4, pre("Edit", file_path="internal/ratelimit/limiter.go")),
-        (1.2, post("Edit")),
-        (0.5, pre("Bash", command="go test ./internal/ratelimit/...")),
-        (2.8, post("Bash")),
-        (0.5, pre("Edit", file_path="config/gateway.yaml")),
-        (0.9, post("Edit")),
-        (0.8, stop("Counters live in Redis now; limiter tests pass.")),
-    ]
-
-
-def docs_track() -> list[Beat]:
-    """One research subagent, a web search, then writing and a build."""
-    changes = subagent("Explore")
-    return [
-        (0.0, start()),
-        (0.6, prompt("Write a migration guide for v2")),
-        (2.4, pre("Agent", description="Collect breaking changes since v1")),
-        (0.3, spawn(changes)),
-        (0.4, pre("Read", changes, file_path="CHANGELOG.md")),
-        (1.0, post("Read", changes)),
-        (0.4, pre("Grep", changes, pattern="BREAKING")),
-        (1.2, post("Grep", changes)),
-        (0.6, stop("7 breaking changes, 3 of them in the config format.", changes)),
-        (0.3, post("Agent")),
-        (0.6, pre("WebSearch", query="writing a good migration guide")),
-        (1.6, post("WebSearch")),
-        (0.6, pre("Write", file_path="docs/migration/v2.md")),
-        (2.0, post("Write")),
-        (0.5, pre("Bash", command="mkdocs build --strict")),
-        (2.2, post("Bash")),
-        (0.8, stop("docs/migration/v2.md covers all 7 changes, with examples.")),
+        (1.0, prompt("Move the rate limiter's counters to Redis")),
+        (3.0, pre("Grep", pattern="type RateLimiter")),
+        (2.5, post("Grep")),
+        (0.8, pre("Read", file_path="internal/ratelimit/limiter.go")),
+        (2.5, post("Read")),
+        (1.0, pre("Bash", command="docker compose up -d redis")),
+        (3.0, post("Bash")),
+        (1.0, pre("Write", file_path="internal/ratelimit/redis_store.go")),
+        (2.5, post("Write")),
+        (1.0, pre("Bash", command="go test ./internal/ratelimit/...")),
+        (3.5, post("Bash")),
+        (1.5, stop("Counters live in Redis now; limiter tests pass.")),
     ]
 
 
@@ -279,9 +202,7 @@ def build_scenario() -> list[Step]:
     tracks = [
         (0.0, NOTES, notes_track()),
         (0.5, WEATHER, weather_track()),
-        (1.4, PORTFOLIO, portfolio_track()),
-        (2.6, GATEWAY, gateway_track()),
-        (5.0, DOCS, docs_track()),
+        (1.5, GATEWAY, gateway_track()),
     ]
     timed: list[tuple[float, int, dict, dict]] = []
     for offset, project, beats in tracks:
