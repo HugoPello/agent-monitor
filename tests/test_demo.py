@@ -35,6 +35,8 @@ def test_demo_ends_with_every_session_at_rest(
     assert {name: a["activity"] for name, a in agents.items()} == {
         "weather-app": "finished",
         "portfolio-site": "finished",
+        "api-gateway": "finished",
+        "docs-site": "finished",
         "notes-cli": "ended",
     }
     weather = agents["weather-app"]
@@ -48,6 +50,30 @@ def test_demo_ends_with_every_session_at_rest(
     assert weather["last_failure_agent"] == "general-purpose"
     assert weather["last_failure_tool"] == "Bash"
     assert agents["portfolio-site"]["failed_steps"] == 0
+    # Every session is labelled with its provider and model.
+    assert (agents["api-gateway"]["provider"], agents["api-gateway"]["model"]) == (
+        "antigravity",
+        "gemini-4-neon",
+    )
+    docs_subagents = [(s["agent_type"], s["status"]) for s in agents["docs-site"]["subagents"]]
+    assert docs_subagents == [("Explore", "done")]
+
+
+def test_demo_runs_sessions_at_the_same_time(demo: ModuleType) -> None:
+    steps = demo.build_scenario()
+    assert all(pause >= 0 for pause, _, _ in steps)
+    # Each live session's turn overlaps the others: none finishes before all have started.
+    order = [project["name"] for _, project, fields in steps]
+    last_start = max(
+        i for i, (_, _, f) in enumerate(steps) if f["hook_event_name"] == "SessionStart"
+    )
+    first_stop = min(
+        i
+        for i, (_, p, f) in enumerate(steps)
+        if f["hook_event_name"] == "Stop" and p["name"] != "notes-cli"
+    )
+    assert last_start < first_stop
+    assert set(order) == {p["name"] for p in demo.PROJECTS}
 
 
 def test_demo_reports_unreachable_server(
