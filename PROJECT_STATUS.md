@@ -227,3 +227,13 @@ Contract in `.impeccable/surfaces/`, system documented in `DESIGN.md`.
 - [x] Reduced motion keeps expressions without movement; narrow screens drop subagent faces
 - [x] Reviewed by Gemini 4 Neon (server and dashboard), findings fixed
 - [ ] Phase 2: an "office" view with walking avatars, as a second view mode
+
+## Docs — Multi-agent demo (`docs/demo-multi-agent`)
+
+- [x] `scripts/demo.py` written as one track per session, interleaved by time:
+      four live sessions at once (Claude Opus/Sonnet/Haiku and Gemini via
+      Antigravity) plus one ended; a second prompt brings a finished session back
+- [x] Covers subagents in parallel, a failure and retry, a permission prompt,
+      thinking, research, coding, commands, provider/model badges and "At rest"
+- [x] `tests/test_demo.py`: end state of all five sessions, sessions overlap
+- [x] `docs/demo.gif` re-recorded from the script (960 px, ~35 s, 2.4 MB)
