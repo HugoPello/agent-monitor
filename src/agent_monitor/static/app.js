@@ -62,8 +62,10 @@ const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 const PACKETS = CSS.supports("offset-path", "path('M 0 0 L 1 1')");
 const PACKETS_PER_FLOW = 2;
 const LINGER_MS = 5_000; // a turn seen finishing stays on its stage this long
+const ENDED_EXIT_MS = 1_400; // an ending main agent walks out the door before folding
 const TYPE_MAX_CHARS = 48; // the typing effect never runs longer than this
 const SOUND_KEY = "agent-monitor:sound";
+const VIEW_KEY = "agent-monitor:view";
 const SOUND_GAP_MS = 400; // at most one cue in this window
 
 const ACTIVITY_LABELS = {
@@ -113,6 +115,7 @@ const AT_REST = new Set(["finished", "idle", "ended"]);
 const wideScreen = window.matchMedia("(min-width: 900px)");
 
 const state = {
+  view: "flow", // "flow" | "office"
   agents: new Map(), // session_id -> AgentSummary
   stages: new Map(), // session_id -> stage DOM refs (see createStage)
   selected: null, // session_id whose timeline is open
@@ -123,6 +126,7 @@ const state = {
 };
 
 const dom = {
+  viewSwitch: document.getElementById("view-switch"),
   connection: document.getElementById("connection"),
   empty: document.getElementById("empty"),
   agentList: document.getElementById("agent-list"),
@@ -606,6 +610,562 @@ function setSound(enabled) {
   dom.soundToggle.title = enabled ? "Sounds on" : "Sounds off";
 }
 
+// ---- Office pixel art & view switcher --------------------------------------
+
+function readViewPreference() {
+  try {
+    return localStorage.getItem(VIEW_KEY) === "office" ? "office" : "flow";
+  } catch {
+    return "flow";
+  }
+}
+
+function writeViewPreference(view) {
+  try {
+    localStorage.setItem(VIEW_KEY, view);
+  } catch {
+    // storage unavailable; current session still switches views normally
+  }
+}
+
+function stopAllOfficeWalkers() {
+  for (const stage of state.stages.values()) cancelOfficeWalkers(stage);
+  for (const agent of state.agents.values()) {
+    const stage = state.stages.get(agent.session_id);
+    if (stage) collapseDone(stage, agent.subagents);
+  }
+}
+
+function setView(view, remember = false) {
+  const next = view === "office" ? "office" : "flow";
+  state.view = next;
+  document.body.dataset.view = next;
+  for (const button of dom.viewSwitch.querySelectorAll(".view-btn")) {
+    button.setAttribute("aria-pressed", String(button.dataset.view === next));
+  }
+  if (remember) writeViewPreference(next);
+  if (next === "flow") {
+    let endedSkipped = false;
+    for (const stage of state.stages.values()) {
+      if (stage.activity === "ended" && stage.lingerUntil > 0) {
+        stage.lingerUntil = 0;
+        clearTimeout(stage.lingerTimer);
+        endedSkipped = true;
+      }
+    }
+    stopAllOfficeWalkers();
+    if (endedSkipped) renderAgents();
+    for (const agent of state.agents.values()) {
+      const stage = state.stages.get(agent.session_id);
+      if (!isAtRest(agent) && stage) drawLinks(stage);
+    }
+  }
+}
+
+function canAnimateOffice() {
+  return state.view === "office" && !reducedMotion.matches && !document.hidden;
+}
+
+function syncVisibilityPause() {
+  const paused = document.hidden;
+  document.body.classList.toggle("is-paused", paused);
+  if (paused) stopAllOfficeWalkers();
+}
+
+function pxRect(x, y, width, height, fill, className) {
+  return setAttrs(svgEl("rect", className), { x, y, width, height, fill });
+}
+
+function appendPixelX(group, x, y, fill = "var(--fail)") {
+  for (const [dx, dy] of [
+    [0, 0],
+    [2, 0],
+    [1, 1],
+    [0, 2],
+    [2, 2],
+  ]) {
+    group.append(pxRect(x + dx, y + dy, 1, 1, fill));
+  }
+}
+
+/**
+ * Draw one seated pixel-art avatar pose with matching normal and crossed
+ * visor eyes so failure markers swap cleanly via CSS without rebuilding SVG.
+ */
+function createSeatedPose(className, opts = {}) {
+  const {
+    headY = 8,
+    visorX = 24,
+    visorW = 8,
+    eyeLX = 25,
+    eyeRX = 29,
+    eyeY = headY + 3,
+    eyeH = 2,
+    eyeFill = "var(--act)",
+    leftArm = [19, 19, 3, 7, "var(--suit)"],
+    rightArm = [34, 19, 3, 7, "var(--suit)"],
+    extra = [],
+    wrapAnim = null,
+  } = opts;
+  const root = svgEl("g", `px-pose ${className}`);
+  const body = wrapAnim ? svgEl("g", wrapAnim) : root;
+  const torsoY = headY + 8;
+
+  const eyes = svgEl("g", "px-eyes");
+  eyes.append(pxRect(eyeLX, eyeY, 2, eyeH, eyeFill), pxRect(eyeRX, eyeY, 2, eyeH, eyeFill));
+
+  const eyesX = svgEl("g", "px-eyes-x");
+  const xStart = visorX === 26 ? 26 : 24;
+  const xGap = visorW <= 7 ? 4 : 5;
+  appendPixelX(eyesX, xStart, headY + 2);
+  appendPixelX(eyesX, xStart + xGap, headY + 2);
+
+  body.append(
+    pxRect(23, headY, 10, 8, "var(--suit)"),
+    pxRect(visorX, headY + 2, visorW, 4, "var(--screen-bg)"),
+    eyes,
+    eyesX,
+    pxRect(22, torsoY, 12, 26 - torsoY, "var(--suit-shade)"),
+    pxRect(24, torsoY + 1, 8, Math.max(4, 24 - torsoY), "var(--suit)"),
+  );
+  if (leftArm) body.append(pxRect(...leftArm));
+  if (rightArm) body.append(pxRect(...rightArm));
+  for (const node of extra) body.append(node);
+  if (wrapAnim) root.append(body);
+  return root;
+}
+
+/**
+ * Single pixel-art SVG scene per desk. All pose, lamp, monitor, and prop
+ * layers live inside it and switch through CSS [data-activity] rules.
+ */
+function createDeskScene({ hasLamp }) {
+  const scene = setAttrs(svgEl("svg", "pixel-scene"), {
+    viewBox: "0 0 56 42",
+    "shape-rendering": "crispEdges",
+  });
+  scene.setAttribute("aria-hidden", "true");
+
+  // Shared chair behind the avatar.
+  scene.append(pxRect(21, 18, 14, 10, "var(--desk-edge)", "px-chair"));
+
+  // Optional desk lamp (main agent only).
+  if (hasLamp) {
+    const lamp = svgEl("g", "px-lamp");
+    lamp.append(
+      pxRect(6, 25, 4, 2, "var(--desk-edge)"),
+      pxRect(7, 19, 2, 6, "var(--muted)"),
+      pxRect(7, 17, 5, 2, "var(--act)", "px-lamp-on"),
+      pxRect(7, 17, 5, 2, "var(--rest)", "px-lamp-off"),
+    );
+    scene.append(lamp);
+  }
+
+  // Think cloud and raised arms built via svgEl helpers.
+  const thinkCloud = svgEl("g", "anim-think");
+  thinkCloud.append(
+    pxRect(35, 10, 2, 2, "var(--busy)"),
+    pxRect(38, 7, 3, 2, "var(--busy)"),
+    pxRect(40, 2, 10, 5, "var(--busy)"),
+    pxRect(42, 4, 6, 1, "var(--screen-bg)"),
+  );
+
+  const waveArm = svgEl("g", "anim-wave");
+  waveArm.append(pxRect(35, 4, 3, 12, "var(--wait)"), pxRect(34, 2, 5, 3, "var(--skin)"));
+
+  const staleZ = svgEl("g", "anim-zzz");
+  staleZ.append(
+    pxRect(36, 8, 5, 1, "var(--fail)"),
+    pxRect(39, 9, 1, 1, "var(--fail)"),
+    pxRect(38, 10, 1, 1, "var(--fail)"),
+    pxRect(37, 11, 1, 1, "var(--fail)"),
+    pxRect(36, 12, 5, 1, "var(--fail)"),
+  );
+
+  const stalePose = svgEl("g", "px-pose pose-stale");
+  stalePose.append(
+    staleZ,
+    pxRect(20, 22, 16, 5, "var(--suit-shade)"),
+    pxRect(22, 18, 11, 7, "var(--suit)"),
+    pxRect(23, 20, 9, 3, "var(--screen-bg)"),
+    pxRect(24, 21, 3, 1, "var(--fail)"),
+    pxRect(28, 21, 3, 1, "var(--fail)"),
+  );
+
+  const flinchPose = createSeatedPose("pose-flinch", {
+    headY: 8,
+    leftArm: [18, 15, 3, 7, "var(--fail)"],
+    rightArm: [35, 15, 3, 7, "var(--fail)"],
+  });
+
+  scene.append(
+    createSeatedPose("pose-coding", {
+      headY: 9,
+      eyeY: 14,
+      eyeH: 1,
+      leftArm: null,
+      rightArm: null,
+    }),
+    createSeatedPose("pose-researching", {
+      eyeY: 11,
+      leftArm: [19, 19, 3, 6, "var(--suit)"],
+      rightArm: [34, 19, 3, 6, "var(--suit)"],
+    }),
+    createSeatedPose("pose-running", {
+      eyeLX: 26,
+      eyeRX: 30,
+      eyeY: 11,
+      eyeH: 1,
+    }),
+    createSeatedPose("pose-thinking", {
+      extra: [pxRect(29, 15, 4, 2, "var(--skin)"), thinkCloud],
+    }),
+    createSeatedPose("pose-delegating", {
+      visorX: 26,
+      visorW: 7,
+      eyeLX: 28,
+      eyeRX: 31,
+      leftArm: [19, 19, 3, 7, "var(--suit)"],
+      rightArm: [34, 17, 6, 3, "var(--busy)"],
+    }),
+    createSeatedPose("pose-working"),
+    createSeatedPose("pose-waiting", {
+      eyeFill: "var(--wait)",
+      rightArm: null,
+      extra: [waveArm],
+    }),
+    stalePose,
+    createSeatedPose("pose-finished", {
+      eyeFill: "var(--done)",
+      leftArm: [17, 6, 3, 11, "var(--done)"],
+      rightArm: [36, 6, 3, 11, "var(--done)"],
+      extra: [pxRect(16, 4, 4, 2, "var(--skin)"), pxRect(36, 4, 4, 2, "var(--skin)")],
+      wrapAnim: "anim-stretch",
+    }),
+    createSeatedPose("pose-idle", {
+      eyeY: 11,
+      eyeH: 1,
+      eyeFill: "var(--muted)",
+    }),
+    svgEl("g", "px-pose pose-ended"),
+    flinchPose,
+  );
+
+  // Desk surface and legs.
+  scene.append(
+    pxRect(4, 27, 48, 4, "var(--desk-top)"),
+    pxRect(4, 31, 48, 3, "var(--desk)"),
+    pxRect(7, 34, 3, 7, "var(--desk-edge)"),
+    pxRect(46, 34, 3, 7, "var(--desk-edge)"),
+  );
+
+  // Right monitor (default for all poses except delegating).
+  const monRight = svgEl("g", "px-monitor-right");
+  monRight.append(
+    pxRect(39, 17, 12, 9, "var(--desk-edge)"),
+    pxRect(40, 18, 10, 7, "var(--screen-bg)"),
+    pxRect(43, 26, 4, 1, "var(--muted)"),
+  );
+  const scrDefault = svgEl("g", "px-scr scr-default");
+  scrDefault.append(pxRect(42, 21, 6, 1, "var(--act)"));
+  const scrCode = svgEl("g", "px-scr scr-code");
+  scrCode.append(pxRect(41, 20, 5, 1, "var(--busy)"), pxRect(41, 22, 7, 1, "var(--done)"));
+  const scrTerm = svgEl("g", "px-scr scr-term");
+  scrTerm.append(
+    pxRect(41, 20, 4, 1, "var(--busy)"),
+    pxRect(41, 22, 5, 1, "var(--muted)"),
+    pxRect(47, 22, 1, 2, "var(--busy)", "anim-cursor"),
+  );
+  const scrDone = svgEl("g", "px-scr scr-done");
+  scrDone.append(
+    pxRect(42, 22, 1, 1, "var(--done)"),
+    pxRect(43, 23, 1, 1, "var(--done)"),
+    pxRect(44, 22, 1, 1, "var(--done)"),
+    pxRect(45, 21, 1, 1, "var(--done)"),
+    pxRect(46, 20, 1, 1, "var(--done)"),
+  );
+  const scrOff = svgEl("g", "px-scr scr-off");
+  scrOff.append(pxRect(40, 18, 10, 7, "var(--bg)"));
+  const scrFail = svgEl("g", "px-scr scr-fail");
+  scrFail.append(pxRect(41, 20, 8, 1, "var(--fail)"), pxRect(41, 22, 5, 1, "var(--fail)"));
+  monRight.append(scrDefault, scrCode, scrTerm, scrDone, scrOff, scrFail);
+
+  // Left monitor when main agent turns right to delegate.
+  const monLeft = svgEl("g", "px-monitor-left");
+  const scrLeftOk = svgEl("g", "px-scr scr-left-ok");
+  scrLeftOk.append(pxRect(14, 21, 4, 1, "var(--busy)"));
+  const scrLeftFail = svgEl("g", "px-scr scr-fail");
+  scrLeftFail.append(pxRect(13, 20, 6, 1, "var(--fail)"), pxRect(13, 22, 4, 1, "var(--fail)"));
+  monLeft.append(
+    pxRect(11, 18, 10, 8, "var(--desk-edge)"),
+    pxRect(12, 19, 8, 6, "var(--screen-bg)"),
+    pxRect(14, 26, 4, 1, "var(--muted)"),
+    scrLeftOk,
+    scrLeftFail,
+  );
+
+  // Foreground desk props per activity.
+  const propCoding = svgEl("g", "px-prop prop-coding");
+  propCoding.append(
+    pxRect(21, 26, 14, 2, "var(--muted)"),
+    pxRect(21, 23, 4, 3, "var(--busy)", "anim-type-l"),
+    pxRect(31, 23, 4, 3, "var(--busy)", "anim-type-r"),
+  );
+
+  const propResearching = svgEl("g", "px-prop prop-researching");
+  propResearching.append(
+    pxRect(18, 24, 8, 4, "var(--paper)"),
+    pxRect(27, 24, 8, 4, "var(--paper)"),
+    pxRect(26, 24, 1, 4, "var(--busy)"),
+    pxRect(26, 22, 4, 3, "var(--busy)", "anim-page"),
+  );
+
+  const propWorking = svgEl("g", "px-prop prop-working");
+  propWorking.append(
+    pxRect(21, 25, 14, 2, "var(--desk-edge)"),
+    pxRect(23, 25, 4, 1, "var(--busy)", "anim-work"),
+    pxRect(29, 25, 4, 1, "var(--done)"),
+  );
+
+  scene.append(monRight, monLeft, propCoding, propResearching, propWorking);
+  return scene;
+}
+
+function createDoorBay() {
+  const bay = el("div", "door-bay");
+  bay.setAttribute("aria-hidden", "true");
+  const svg = setAttrs(svgEl("svg", "door-svg"), {
+    viewBox: "0 0 20 38",
+    "shape-rendering": "crispEdges",
+  });
+  svg.append(
+    pxRect(2, 2, 16, 34, "var(--desk-edge)"),
+    pxRect(4, 4, 12, 32, "var(--desk)"),
+    pxRect(6, 6, 8, 10, "var(--floor)", "door-glass"),
+    pxRect(13, 20, 2, 2, "var(--muted)", "door-knob"),
+  );
+  bay.append(svg, el("span", "door-label", "Door"));
+  return bay;
+}
+
+/**
+ * Pixel-art walking agent sprite. When carrying a result, the paper sheet is
+ * strictly blank: hooks never report what data a subagent returned.
+ */
+function createWalkerSprite(accentVar, carryingPaper = false) {
+  const walker = el("div", carryingPaper ? "office-walker is-carrying-paper" : "office-walker");
+  const svg = setAttrs(svgEl("svg"), {
+    viewBox: "0 0 22 22",
+    "shape-rendering": "crispEdges",
+  });
+  const flip = svgEl("g", "walker-flip");
+  const body = svgEl("g", "anim-walk");
+  const paper = svgEl("g", "walker-paper");
+  paper.append(
+    pxRect(1, 7, 6, 8, "var(--desk-edge)"),
+    pxRect(2, 8, 4, 6, "var(--paper)"),
+    pxRect(5, 8, 1, 1, "var(--desk-edge)"),
+  );
+  body.append(
+    paper,
+    pxRect(7, 2, 8, 6, "var(--suit)"),
+    pxRect(7, 4, 6, 3, "var(--screen-bg)"),
+    pxRect(8, 5, 2, 1, accentVar),
+    pxRect(11, 5, 2, 1, accentVar),
+    pxRect(7, 8, 7, 7, "var(--suit-shade)"),
+    pxRect(5, 10, 3, 2, "var(--suit)"),
+    pxRect(8, 15, 2, 5, "var(--suit)", "anim-step-l"),
+    pxRect(11, 15, 2, 5, "var(--suit)", "anim-step-r"),
+  );
+  flip.append(body);
+  svg.append(flip);
+  walker.append(svg);
+  return walker;
+}
+
+function officePoint(room, target, xBias = 0.5) {
+  const roomRect = room.getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  if (roomRect.width === 0 || targetRect.width === 0) return null;
+  return {
+    x: targetRect.left - roomRect.left + targetRect.width * xBias - 22,
+    y: targetRect.top - roomRect.top + targetRect.height / 2 - 22,
+  };
+}
+
+function setWalkerMove(walker, from, to, fromOp = 1, toOp = 1) {
+  walker.style.setProperty("--from-x", `${from.x.toFixed(1)}px`);
+  walker.style.setProperty("--from-y", `${from.y.toFixed(1)}px`);
+  walker.style.setProperty("--to-x", `${to.x.toFixed(1)}px`);
+  walker.style.setProperty("--to-y", `${to.y.toFixed(1)}px`);
+  walker.style.setProperty("--from-op", String(fromOp));
+  walker.style.setProperty("--to-op", String(toOp));
+  walker.classList.toggle("is-facing-right", to.x > from.x);
+}
+
+function adjustDoorCount(stage, kind, delta) {
+  const prop = kind === "entering" ? "doorInCount" : "doorOutCount";
+  const cls = kind === "entering" ? "is-entering" : "is-exiting";
+  stage[prop] = Math.max(0, stage[prop] + delta);
+  stage.officeDoor.classList.toggle(cls, stage[prop] > 0);
+}
+
+function cancelOfficeWalkers(stage) {
+  for (const cancel of [...stage.officeWalkersActive]) cancel();
+  stage.officeWalkersActive.clear();
+  stage.officeWalkers.replaceChildren();
+  stage.doorInCount = 0;
+  stage.doorOutCount = 0;
+  stage.officeDoor.classList.remove("is-entering", "is-exiting");
+}
+
+function startOfficeWalk(stage, cancelFn) {
+  stage.officeWalkersActive.add(cancelFn);
+  return () => stage.officeWalkersActive.delete(cancelFn);
+}
+
+function walkSubagentIn(stage, entry) {
+  entry.cancelOfficeWalk?.();
+  entry.officeNode.classList.add("is-arriving");
+  let active = true;
+  let walker = null;
+  let doorActive = false;
+  const finish = () => {
+    if (!active) return;
+    active = false;
+    release();
+    if (entry.cancelOfficeWalk === finish) entry.cancelOfficeWalk = null;
+    if (doorActive) adjustDoorCount(stage, "entering", -1);
+    if (walker) pendingAnimations.get(walker)?.stop();
+    walker?.remove();
+    entry.officeNode.classList.remove("is-arriving");
+  };
+  const release = startOfficeWalk(stage, finish);
+  entry.cancelOfficeWalk = finish;
+
+  requestAnimationFrame(() => {
+    if (!active || !stage.item.isConnected || !canAnimateOffice()) {
+      finish();
+      return;
+    }
+    const doorPt = officePoint(stage.officeRoom, stage.officeDoorScene);
+    const deskPt = officePoint(stage.officeRoom, entry.officeScene);
+    if (!doorPt || !deskPt) {
+      finish();
+      return;
+    }
+    walker = createWalkerSprite("var(--busy)");
+    setWalkerMove(walker, doorPt, deskPt, 0, 1);
+    stage.officeWalkers.append(walker);
+    doorActive = true;
+    adjustDoorCount(stage, "entering", 1);
+    playOnce(walker, "is-walking-in", finish, walker, finish);
+  });
+}
+
+function walkSubagentDelivery(stage, entry) {
+  entry.cancelOfficeWalk?.();
+  entry.officeExiting = true;
+  entry.officeNode.classList.add("is-returning");
+  entry.returnTag.hidden = false;
+  let active = true;
+  let walker = null;
+  let doorActive = false;
+  const finish = (completed = false) => {
+    if (!active) return;
+    active = false;
+    release();
+    if (entry.cancelOfficeWalk === cancel) entry.cancelOfficeWalk = null;
+    if (doorActive) adjustDoorCount(stage, "exiting", -1);
+    if (walker) pendingAnimations.get(walker)?.stop();
+    walker?.remove();
+    entry.officeExiting = false;
+    entry.officeNode.classList.remove("is-returning");
+    entry.returnTag.hidden = true;
+    const subs = state.agents.get(stage.sessionId)?.subagents || [];
+    collapseDone(stage, subs);
+    fadeLater(entry, completed ? FADE_AFTER_MS : 0);
+  };
+  const cancel = () => finish(false);
+  const release = startOfficeWalk(stage, cancel);
+  entry.cancelOfficeWalk = cancel;
+
+  requestAnimationFrame(() => {
+    if (!active || !stage.item.isConnected || !canAnimateOffice()) {
+      finish(false);
+      return;
+    }
+    const deskPt = officePoint(stage.officeRoom, entry.officeScene);
+    const mainPt = officePoint(stage.officeRoom, stage.officeMainScene, 0.92);
+    const doorPt = officePoint(stage.officeRoom, stage.officeDoorScene);
+    if (!deskPt || !mainPt || !doorPt) {
+      finish(false);
+      return;
+    }
+    walker = createWalkerSprite("var(--done)", true);
+    setWalkerMove(walker, deskPt, mainPt, 1, 1);
+    stage.officeWalkers.append(walker);
+    playOnce(
+      walker,
+      "is-walking-deliver",
+      () => {
+        if (!active || !stage.item.isConnected || !canAnimateOffice()) {
+          finish(false);
+          return;
+        }
+        playOnce(stage.officeMainRing, "is-receiving");
+        walker.classList.remove("is-carrying-paper");
+        doorActive = true;
+        adjustDoorCount(stage, "exiting", 1);
+        setWalkerMove(walker, mainPt, doorPt, 1, 0);
+        playOnce(walker, "is-walking-exit", () => finish(true), walker, cancel);
+      },
+      walker,
+      cancel,
+    );
+  });
+}
+
+function exitMainAgent(stage) {
+  stage.cancelMainExit?.();
+  stage.lingerUntil = Date.now() + ENDED_EXIT_MS;
+  clearTimeout(stage.lingerTimer);
+  stage.lingerTimer = setTimeout(() => renderAgents(), ENDED_EXIT_MS + 50);
+  let active = true;
+  let walker = null;
+  let doorActive = false;
+  const finish = () => {
+    if (!active) return;
+    active = false;
+    release();
+    if (stage.cancelMainExit === finish) stage.cancelMainExit = null;
+    if (doorActive) adjustDoorCount(stage, "exiting", -1);
+    if (walker) pendingAnimations.get(walker)?.stop();
+    walker?.remove();
+  };
+  const release = startOfficeWalk(stage, finish);
+  stage.cancelMainExit = finish;
+
+  requestAnimationFrame(() => {
+    if (!active || !stage.item.isConnected || !canAnimateOffice()) {
+      finish();
+      return;
+    }
+    const mainPt = officePoint(stage.officeRoom, stage.officeMainScene);
+    const doorPt = officePoint(stage.officeRoom, stage.officeDoorScene);
+    if (!mainPt || !doorPt) {
+      finish();
+      return;
+    }
+    walker = createWalkerSprite("var(--rest)");
+    setWalkerMove(walker, mainPt, doorPt, 1, 0);
+    stage.officeWalkers.append(walker);
+    doorActive = true;
+    adjustDoorCount(stage, "exiting", 1);
+    playOnce(walker, "is-walking-exit", finish, walker, finish);
+  });
+}
+
 // ---- Stages (one per session) ---------------------------------------------
 
 function createStage(sessionId) {
@@ -658,8 +1218,39 @@ function createStage(sessionId) {
   subList.append(doneChip);
   flow.append(links, main, subList);
 
-  item.append(head, stageTitle, notes, turn.strip, flow);
+  const officeRoom = el("div", "office-room solo");
+  const officeMain = el("div", "desk-unit is-main");
+  const officeMainRing = el("span", "desk-ring");
+  officeMainRing.setAttribute("aria-hidden", "true");
+  const officeMainBubble = createBubble();
+  const officeMainScene = createDeskScene({ hasLamp: true });
+  const officeMainActivity = el("span", "desk-activity");
+  const officeMainModel = el("span", "node-model");
+  officeMainModel.hidden = true;
+  const officeMainFailBadge = el("span", "node-fail");
+  officeMainFailBadge.hidden = true;
+  const officeMainInfo = el("div", "desk-info");
+  officeMainInfo.append(
+    el("span", "desk-kind", "Main"),
+    officeMainActivity,
+    officeMainModel,
+    officeMainFailBadge,
+  );
+  officeMain.append(officeMainRing, officeMainBubble.bubble, officeMainScene, officeMainInfo);
+  const officeSubFloor = el("ul", "sub-floor");
+  officeSubFloor.setAttribute("aria-label", "Subagents");
+  const officeDoneChip = el("li", "done-chip");
+  officeDoneChip.hidden = true;
+  officeSubFloor.append(officeDoneChip);
+  const officeDoor = createDoorBay();
+  const officeDoorScene = officeDoor.querySelector(".door-svg");
+  const officeWalkers = el("div", "office-walkers");
+  officeWalkers.setAttribute("aria-hidden", "true");
+  officeRoom.append(officeMain, officeSubFloor, officeDoor, officeWalkers);
+
+  item.append(head, stageTitle, notes, turn.strip, flow, officeRoom);
   const stage = {
+    sessionId,
     item,
     project,
     rest,
@@ -673,6 +1264,23 @@ function createStage(sessionId) {
     mainActivity,
     mainModel,
     mainBubble,
+    officeRoom,
+    officeMain,
+    officeMainRing,
+    officeMainScene,
+    officeMainActivity,
+    officeMainModel,
+    officeMainFailBadge,
+    officeMainBubble,
+    officeSubFloor,
+    officeDoneChip,
+    officeDoor,
+    officeDoorScene,
+    officeWalkers,
+    officeWalkersActive: new Set(),
+    cancelMainExit: null,
+    doorInCount: 0,
+    doorOutCount: 0,
     turn,
     subList,
     doneChip,
@@ -704,6 +1312,22 @@ function createSubNode(stage, animate) {
   node.append(createFace(), body, bubble.bubble, failBadge);
   stage.subList.insertBefore(node, stage.doneChip);
 
+  const officeNode = el("li", "desk-unit is-sub");
+  const officeBubble = createBubble();
+  const returnTag = el("span", "return-tag", "delivering");
+  returnTag.hidden = true;
+  const officeScene = createDeskScene({ hasLamp: false });
+  const officeType = el("span", "desk-kind");
+  const officeActivity = el("span", "desk-activity");
+  const officeModel = el("span", "node-model");
+  officeModel.hidden = true;
+  const officeFailBadge = el("span", "node-fail");
+  officeFailBadge.hidden = true;
+  const officeInfo = el("div", "desk-info");
+  officeInfo.append(officeType, officeActivity, officeModel, officeFailBadge);
+  officeNode.append(officeBubble.bubble, returnTag, officeScene, officeInfo);
+  stage.officeSubFloor.insertBefore(officeNode, stage.officeDoneChip);
+
   // One flow per subagent: a faint track, the streaming dashes on top,
   // packets travelling to the subagent, and one packet for the way back.
   const group = svgEl("g", "link");
@@ -733,6 +1357,16 @@ function createSubNode(stage, animate) {
     model,
     failBadge,
     bubble,
+    officeNode,
+    officeScene,
+    returnTag,
+    officeType,
+    officeActivity,
+    officeModel,
+    officeFailBadge,
+    officeBubble,
+    officeExiting: false,
+    cancelOfficeWalk: null,
     failedSteps: 0,
     group,
     track,
@@ -740,7 +1374,7 @@ function createSubNode(stage, animate) {
     packets,
     backPacket,
     status: null,
-    drawIn: animate && !reducedMotion.matches, // draw the connector once it has a path
+    drawIn: animate && state.view === "flow" && !reducedMotion.matches,
     fadeTimer: null,
   };
 }
@@ -760,7 +1394,7 @@ const pendingAnimations = new WeakMap(); // element -> { stop, className } still
  * its animation later. A cancelled animation (its element was hidden, or
  * motion was reduced mid-way) cleans up too, without running `then`.
  */
-function playOnce(element, className, then, animated = element) {
+function playOnce(element, className, then, animated = element, onAbort = null) {
   pendingAnimations.get(element)?.stop();
   void element.getBoundingClientRect(); // restart it if it was already playing
   const stop = () => {
@@ -775,7 +1409,9 @@ function playOnce(element, className, then, animated = element) {
     then?.();
   };
   const onCancel = (e) => {
-    if (e.target === animated) stop();
+    if (e.target !== animated) return;
+    stop();
+    onAbort?.();
   };
   pendingAnimations.set(element, { stop, className });
   animated.addEventListener("animationend", onEnd);
@@ -796,37 +1432,60 @@ function fadeLater(entry, delay) {
   const fade = () => {
     entry.node.classList.add("is-faded");
     entry.group.classList.add("is-faded");
+    entry.officeNode.classList.add("is-faded");
   };
   if (delay > 0) entry.fadeTimer = setTimeout(fade, delay);
   else fade();
 }
 
 function updateSubNode(stage, entry, sub, animate) {
+  if (entry.status === null && sub.status === "running" && animate && canAnimateOffice()) {
+    walkSubagentIn(stage, entry);
+  }
   if (sub.status === "done" && entry.status !== "done") {
     const seenRunning = entry.status === "running";
-    if (animate && seenRunning) handBack(stage, entry);
-    fadeLater(entry, animate && seenRunning ? FADE_AFTER_MS : 0);
+    if (animate && seenRunning && state.view === "flow") handBack(stage, entry);
+    if (animate && seenRunning && canAnimateOffice()) walkSubagentDelivery(stage, entry);
+    else fadeLater(entry, animate && seenRunning ? FADE_AFTER_MS : 0);
   }
 
-  entry.type.textContent = sub.agent_type || shortId(sub.agent_id);
+  const subType = sub.agent_type || shortId(sub.agent_id);
   // A finished subagent has handed its result back: say "Done", not "Ended".
-  entry.activity.textContent = sub.status === "done" ? "Done" : activityLabel(sub.activity);
+  const subAct = sub.status === "done" ? "Done" : activityLabel(sub.activity);
   const subBadge = formatModelBadge(sub.provider, sub.model);
+
+  entry.type.textContent = subType;
+  entry.activity.textContent = subAct;
   entry.model.textContent = subBadge;
   entry.model.title = subBadge;
   entry.model.hidden = !subBadge;
-  for (const target of [entry.node, entry.group]) {
+
+  entry.officeType.textContent = subType;
+  entry.officeActivity.textContent = subAct;
+  entry.officeModel.textContent = subBadge;
+  entry.officeModel.title = subBadge;
+  entry.officeModel.hidden = !subBadge;
+
+  for (const target of [entry.node, entry.group, entry.officeNode]) {
     target.dataset.activity = sub.activity;
     target.dataset.state = sub.status;
   }
   entry.status = sub.status;
-  updateBubble(entry.bubble, sub.status === "done" ? null : sub.detail, sub.activity, animate);
-  if (animate && sub.failed_steps > entry.failedSteps) flinch(entry.node);
+  const subDetail = sub.status === "done" ? null : sub.detail;
+  updateBubble(entry.bubble, subDetail, sub.activity, animate && state.view === "flow");
+  updateBubble(entry.officeBubble, subDetail, sub.activity, animate && state.view === "office");
+  if (animate && sub.failed_steps > entry.failedSteps) {
+    flinch(state.view === "office" ? entry.officeNode : entry.node);
+  }
   entry.failedSteps = sub.failed_steps;
   // The failure stays on the node that failed, in words.
-  entry.failBadge.hidden = sub.failed_steps === 0;
-  entry.failBadge.textContent = `${sub.failed_steps} failed`;
+  const failedText = `${sub.failed_steps} failed`;
+  for (const badgeEl of [entry.failBadge, entry.officeFailBadge]) {
+    badgeEl.hidden = sub.failed_steps === 0;
+    badgeEl.textContent = failedText;
+  }
   entry.node.classList.toggle("has-failed", sub.failed_steps > 0);
+  entry.officeNode.classList.toggle("has-failed", sub.failed_steps > 0);
 }
 
 /** Keep the newest finished subagents visible; fold older ones into a chip. */
@@ -835,13 +1494,22 @@ function collapseDone(stage, subagents) {
     .filter((sub) => sub.status === "done")
     .sort((a, b) => new Date(a.last_event_at) - new Date(b.last_event_at));
   const extra = Math.max(0, done.length - MAX_DONE_VISIBLE);
-  const hidden = new Set(done.slice(0, extra).map((sub) => sub.agent_id));
+  const hidden = new Set(
+    done
+      .slice(0, extra)
+      .map((sub) => sub.agent_id)
+      .filter((id) => !stage.subs.get(id)?.officeExiting),
+  );
   for (const [agentId, entry] of stage.subs) {
-    entry.node.hidden = hidden.has(agentId);
-    entry.group.classList.toggle("is-collapsed", hidden.has(agentId));
+    const isHidden = hidden.has(agentId);
+    entry.node.hidden = isHidden;
+    entry.officeNode.hidden = isHidden;
+    entry.group.classList.toggle("is-collapsed", isHidden);
   }
-  stage.doneChip.hidden = hidden.size === 0;
-  stage.doneChip.textContent = `+${hidden.size} done`;
+  for (const chip of [stage.doneChip, stage.officeDoneChip]) {
+    chip.hidden = hidden.size === 0;
+    chip.textContent = `+${hidden.size} done`;
+  }
 }
 
 // Changes worth announcing when seen live: the moments the user is needed.
@@ -887,7 +1555,8 @@ function celebrate(stage) {
   clearTimeout(stage.lingerTimer);
   stage.lingerTimer = setTimeout(() => renderAgents(), LINGER_MS + 50);
   if (!reducedMotion.matches) {
-    playOnce(stage.main, "is-celebrating");
+    if (state.view === "flow") playOnce(stage.main, "is-celebrating");
+    else if (!document.hidden) playOnce(stage.officeMainRing, "is-celebrating");
     playOnce(stage.turn.clockValue, "is-celebrating");
   }
 }
@@ -899,6 +1568,13 @@ function playMoments(stage, agent) {
     if (agent.activity === "finished" && was !== null) {
       celebrate(stage);
       playCue("finished");
+    } else if (
+      agent.activity === "ended" &&
+      was !== null &&
+      !stage.item.classList.contains("rest-row") &&
+      canAnimateOffice()
+    ) {
+      exitMainAgent(stage);
     } else if (agent.activity === "waiting_input") {
       playCue("waiting");
     }
@@ -910,7 +1586,7 @@ function playMoments(stage, agent) {
     const subFailed = agent.subagents.some(
       (sub) => sub.failed_steps > (stage.subs.get(sub.agent_id)?.failedSteps ?? 0),
     );
-    if (!subFailed) flinch(stage.main);
+    if (!subFailed) flinch(state.view === "office" ? stage.officeMain : stage.main);
   }
 }
 
@@ -924,11 +1600,12 @@ function updateStage(stage, agent, liveChange) {
   if (animate && agent.activity !== stage.activity && ANNOUNCEMENTS[agent.activity]) {
     announce(ANNOUNCEMENTS[agent.activity](project));
   }
-  if (animate) playMoments(stage, agent);
-  if (agent.activity !== "finished") {
-    stage.lingerUntil = 0; // a new turn started: no moment to finish
+  if (agent.activity !== stage.activity) {
+    stage.lingerUntil = 0; // state changed: clear any previous linger/exit walk
     clearTimeout(stage.lingerTimer);
+    stage.cancelMainExit?.();
   }
+  if (animate) playMoments(stage, agent);
   stage.activity = agent.activity;
   if (animate && agent.failed_steps > stage.failedSteps) {
     announce(`${project}: ${failureText(agent)}`);
@@ -956,11 +1633,28 @@ function updateStage(stage, agent, liveChange) {
   stage.details.setAttribute("aria-label", `Details for ${project}`);
 
   stage.main.dataset.activity = agent.activity;
-  stage.mainActivity.textContent = activityLabel(agent.activity);
+  const mainLabel = activityLabel(agent.activity);
+  stage.mainActivity.textContent = mainLabel;
   stage.mainModel.textContent = badge;
   stage.mainModel.title = badge;
   stage.mainModel.hidden = !badge;
-  updateBubble(stage.mainBubble, agent.detail, agent.activity, animate);
+  updateBubble(stage.mainBubble, agent.detail, agent.activity, animate && state.view === "flow");
+
+  stage.officeMain.dataset.activity = agent.activity;
+  stage.officeMainActivity.textContent = mainLabel;
+  stage.officeMainModel.textContent = badge;
+  stage.officeMainModel.title = badge;
+  stage.officeMainModel.hidden = !badge;
+  const mainFailedSteps = agent.main_failed_steps ?? 0;
+  stage.officeMainFailBadge.hidden = mainFailedSteps === 0;
+  stage.officeMainFailBadge.textContent = `${mainFailedSteps} failed`;
+  stage.officeMain.classList.toggle("has-failed", mainFailedSteps > 0);
+  updateBubble(
+    stage.officeMainBubble,
+    agent.detail,
+    agent.activity,
+    animate && state.view === "office",
+  );
   updateTurnStrip(stage.turn, agent.turn, animate);
 
   for (const sub of agent.subagents) {
@@ -973,17 +1667,20 @@ function updateStage(stage, agent, liveChange) {
   }
   collapseDone(stage, agent.subagents);
   stage.flow.classList.toggle("has-subagents", agent.subagents.length > 0);
+  stage.officeRoom.classList.toggle("solo", agent.subagents.length === 0);
 }
 
 /** Stop everything a stage left running before it is dropped. */
 function disposeStage(stage) {
   clearTimeout(stage.lingerTimer);
+  cancelOfficeWalkers(stage);
   for (const entry of stage.subs.values()) clearTimeout(entry.fadeTimer);
   resizeObserver.unobserve(stage.flow);
 }
 
 /** Point the connectors at where the nodes are now. */
 function drawLinks(stage) {
+  if (state.view !== "flow") return;
   const box = stage.flow.getBoundingClientRect();
   if (box.width === 0) return; // not laid out yet; the ResizeObserver will call back
   stage.links.setAttribute("viewBox", `0 0 ${box.width} ${box.height}`);
@@ -1021,11 +1718,12 @@ const resizeObserver = new ResizeObserver((entries) => {
 });
 
 /** Put `items` in `list` in this order, moving nodes only when it changed. */
-function syncList(list, items) {
+function syncList(list, items, onBeforeReorder = null) {
   // Moving a node restarts its CSS animations, so leave a list alone when
   // its order is already right.
   const current = list.children;
   if (items.length !== current.length || items.some((item, i) => item !== current[i])) {
+    onBeforeReorder?.();
     list.replaceChildren(...items);
   }
 }
@@ -1057,11 +1755,23 @@ function renderAgents(animate = false) {
   for (const agent of agents) {
     const stage = state.stages.get(agent.session_id);
     const atRest = isAtRest(agent);
+    if (atRest && stage.officeWalkersActive.size > 0) {
+      cancelOfficeWalkers(stage);
+      collapseDone(stage, agent.subagents);
+    }
     stage.item.classList.toggle("stage", !atRest);
     stage.item.classList.toggle("rest-row", atRest);
     (atRest ? resting : live).push(stage.item);
   }
-  syncList(dom.agentList, live);
+  syncList(dom.agentList, live, () => {
+    for (const item of live) {
+      const stage = state.stages.get(item.dataset.sessionId);
+      if (stage?.officeWalkersActive.size) {
+        cancelOfficeWalkers(stage);
+        collapseDone(stage, state.agents.get(stage.sessionId)?.subagents || []);
+      }
+    }
+  });
   syncList(dom.restList, resting);
 
   dom.empty.hidden = agents.length > 0;
@@ -1402,8 +2112,31 @@ dom.soundToggle.addEventListener("click", () => {
   }
 });
 
-// Remembered as on: audio still needs a gesture, so unlock it on the first one.
+dom.viewSwitch.addEventListener("click", (e) => {
+  const button = e.target.closest(".view-btn");
+  if (!button) return;
+  setView(button.dataset.view, true);
+});
+
+// Keep the wide-screen drawer aligned below the top bar even if chips wrap.
+const topbar = document.querySelector(".topbar");
+if (topbar) {
+  const syncTopbarHeight = () => {
+    const height = Math.ceil(topbar.getBoundingClientRect().height);
+    if (height > 0) document.documentElement.style.setProperty("--topbar-height", `${height}px`);
+  };
+  new ResizeObserver(syncTopbarHeight).observe(topbar);
+  syncTopbarHeight();
+}
+
+// Remembered view and sound settings (sound still unlocks on first gesture).
+setView(readViewPreference());
 setSound(readSoundPreference());
+syncVisibilityPause();
+document.addEventListener("visibilitychange", syncVisibilityPause);
+reducedMotion.addEventListener("change", () => {
+  if (reducedMotion.matches) stopAllOfficeWalkers();
+});
 for (const type of ["pointerdown", "keydown"]) {
   document.addEventListener(type, () => sound.enabled && unlockAudio(), { once: true });
 }

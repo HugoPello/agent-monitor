@@ -386,6 +386,7 @@ def current_turn(events: Sequence[StoredEvent]) -> Sequence[StoredEvent]:
 @dataclass(frozen=True)
 class Failures:
     count: int = 0
+    main_count: int = 0
     last_at: datetime | None = None
     last_tool: str | None = None
     last_agent_type: str | None = None  # None: the main agent (or an unnamed subagent)
@@ -403,6 +404,7 @@ def compute_failures(events: Sequence[StoredEvent]) -> Failures:
     last = failed[-1]
     return Failures(
         count=len(failed),
+        main_count=sum(1 for e in failed if e.agent_id is None),
         last_at=last.received_at,
         last_tool=last.tool_name,
         last_agent_type=last.payload.get("agent_type") if last.agent_id else None,
@@ -509,6 +511,7 @@ class AgentSummary(BaseModel):
     # Why it needs you / what went wrong, so the stage can say it at a glance.
     waiting_reason: str | None
     failed_steps: int
+    main_failed_steps: int = 0
     last_failure_at: datetime | None
     last_failure_tool: str | None
     last_failure_agent: str | None  # agent_type of the subagent that failed, if any
@@ -546,6 +549,7 @@ def build_summary(
         subagents=compute_subagents(events, now, stale_after, session_ended=expired),
         waiting_reason=waiting_reason(events, result.status),
         failed_steps=failures.count,
+        main_failed_steps=failures.main_count,
         last_failure_at=failures.last_at,
         last_failure_tool=failures.last_tool,
         last_failure_agent=failures.last_agent_type,

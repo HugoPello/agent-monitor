@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from agent_monitor.api import STATIC_DIR, create_app
 from agent_monitor.config import Settings
+from agent_monitor.status import Activity
 
 
 @pytest.fixture
@@ -21,7 +22,42 @@ def test_root_serves_dashboard_html(client: TestClient) -> None:
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert 'id="agent-list"' in response.text
+    assert 'id="view-switch"' in response.text
+    assert 'data-view="flow"' in response.text
+    assert 'data-view="office"' in response.text
     assert "/static/app.js" in response.text
+
+
+def test_view_switcher_is_accessible(client: TestClient) -> None:
+    response = client.get("/")
+
+    assert 'role="group"' in response.text
+    assert 'aria-pressed="true"' in response.text
+    assert 'aria-pressed="false"' in response.text
+
+
+def test_styles_define_office_view() -> None:
+    source = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+
+    assert ".office-room" in source
+    assert ".pixel-scene" in source
+    assert "animation-play-state: paused" in source
+    assert '.desk-unit[data-state="done"]' in source
+    assert ".pose-flinch" in source
+
+
+@pytest.mark.parametrize("activity", list(Activity))
+def test_styles_define_office_pose_for_every_activity(activity: Activity) -> None:
+    source = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+
+    assert f'.desk-unit[data-activity="{activity.value}"]' in source
+
+
+def test_app_js_persists_view_and_pauses_hidden_tab() -> None:
+    source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+
+    assert "agent-monitor:view" in source
+    assert "visibilitychange" in source
 
 
 @pytest.mark.parametrize(

@@ -13,6 +13,15 @@ colors:
   fail: "#fb4f6b"
   done: "#34d399"
   rest: "#64748b"
+  floor: "#0a1019"
+  desk: "#162233"
+  desk-top: "#1e2f46"
+  desk-edge: "#0c1420"
+  screen-bg: "#08121d"
+  skin: "#e2ecf7"
+  paper: "#eef5fc"
+  suit: "#253852"
+  suit-shade: "#1a283d"
   bg-light: "#f3f6f9"
   panel-light: "#ffffff"
   line-light: "#d9e2ec"
@@ -22,6 +31,15 @@ colors:
   wait-light: "#a16207"
   fail-light: "#be123c"
   done-light: "#047857"
+  floor-light: "#eef3f8"
+  desk-light: "#d8e2ee"
+  desk-top-light: "#cbd7e6"
+  desk-edge-light: "#b4c4d8"
+  screen-bg-light: "#152233"
+  skin-light: "#1e293b"
+  paper-light: "#ffffff"
+  suit-light: "#475d78"
+  suit-shade-light: "#33465e"
   scrim: "rgb(0 0 0 / 0.5)"
 typography:
   brand:
@@ -112,7 +130,7 @@ A live circuit on a dark instrument ground. Each session is a small diagram: the
 - No web fonts: a local tool should not call an external server on every load.
 
 ## Layout
-A sticky top bar (brand, attention chips, live status), then two sections: **Live** (full-width stages, most urgent first) and **At rest** (compact rows, one per session with nothing running). Content is capped at 1200px. In a stage, the gap between the main node and the subagent column is where the flows run; it shrinks on narrow screens. The timeline is a side drawer from 900px (it pushes the page) and a modal full-screen sheet below.
+A sticky top bar (brand, Flow/Office view switcher, attention chips, sound toggle, live status), then two sections: **Live** (full-width stages, most urgent first) and **At rest** (compact rows, one per session with nothing running). Content is capped at 1200px. In Flow view, the gap between the main node and the subagent column is where the flows run; it shrinks on narrow screens. In Office view, each session renders an `.office-room` bay with the main desk on the left, a wrapping floor of subagent desks in the middle, and a room door on the right (stacked into one column with a 2-up subagent grid on mobile). The timeline is a side drawer from 900px (it pushes the page) and a modal full-screen sheet below.
 
 ## Elevation & Depth
 Depth comes from light, not shadow stacks: busy nodes glow softly in cyan, the waiting stage carries an amber halo and the only pulse, and panels sit on a single soft drop shadow. No layered cards; the reticle ground stays visible between panels.
@@ -148,8 +166,11 @@ No navigation beyond the chips and keyboard shortcuts: w next waiting, f next fa
 ### Flow (signature component)
 Each subagent has a flow from the main node: a faint track, dashes streaming towards the subagent while it runs, and two packets of light travelling along the same curve (CSS offset-path). A new flow draws itself; a finished one returns one green packet to the main node, which acknowledges it with a brief ring. Stale flows are red and dashed, with no stream. All of it stops under `prefers-reduced-motion`, leaving a dashed static flow.
 
+### Office view
+An optional second view (`Flow` | `Office` toggle in the top bar, `role="group"` with `aria-pressed`, persisted in `localStorage` under `agent-monitor:view`) that shares the header, chips, shortcuts, "At rest" list, turn strip, bubbles, failure notes, and `<dialog>` timeline. Each `.office-room` renders desks in custom pixel-art SVG (`shape-rendering="crispEdges"`, built via `createElementNS`): a main desk (with status-tinted lamp), auxiliary subagent desks, and a room door. All 11 activity poses plus `data-state="done"` and the crossed-visor failure flinch live inside a single `<svg>` per desk and switch through CSS `<g>` visibility without rebuilding the DOM. Live-only walking moments animate strictly with `transform` and `opacity`: `SubagentStart` walks in from the door, `SubagentStop` walks to the main desk carrying a strictly blank paper sheet (triggering a green acknowledgment ring on main) before exiting through the door and collapsing into `+N done` past four finished subagents, `Finished` lingers for 5s stretching, and `Ended` turns off the lamp and walks out. Infinite animations pause via `animation-play-state: paused` when `document.hidden` is true, and `prefers-reduced-motion` freezes all motion while keeping static poses visible.
+
 ### Moments
-Only for changes seen live. A finished turn lingers on its stage for five seconds before folding into "At rest": a green ring spreads from the main node, its face hops and smiles, and the clock settles into "DONE IN". A failed step makes the node that failed flinch once (a short horizontal shake) with crossed eyes; its words stay in the badge and the note.
+Only for changes seen live. A finished turn lingers on its stage for five seconds before folding into "At rest": a green ring spreads from the main node (or desk), its face hops (or the avatar stretches), and the clock settles into "DONE IN". A failed step makes the node or desk that failed flinch once (a short horizontal shake) with crossed eyes; its words stay in the badge and the note.
 
 ## Do's and Don'ts
 ### Do:

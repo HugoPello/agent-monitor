@@ -20,9 +20,12 @@ made up, from [`scripts/demo.py`](scripts/demo.py).*
 
 ## Features
 
-- **A live circuit per session.** The main agent on the left, its subagents
-  on the right, and a flow between them. Work streams along a flow while
-  the subagent runs; a finished subagent sends a packet back.
+- **Two views: Flow & Office.** Switch anytime between **Flow** (a live
+  circuit with the main agent on the left, subagents on the right, streaming
+  flows, and return packets) and **Office** (custom pixel-art SVG rooms where
+  each agent sits at a desk with an activity pose, live subagents walk in
+  through the door, hand back a blank paper sheet on completion, and exit).
+  Your view choice is remembered in the browser.
 - **What each agent is doing, in one word:** `Thinking`, `Researching`,
   `Coding`, `Running`, `Delegating`, `Waiting for you`, `Finished`, `Stale`,
   `Ended`. See [Status and activity](#status-and-activity).
@@ -53,7 +56,8 @@ made up, from [`scripts/demo.py`](scripts/demo.py).*
   full-screen sheet on phones.
 - **Keyboard shortcuts:** `w` next waiting, `f` next failure, `j`/`k` move
   between sessions, `Esc` close the timeline.
-- **Dark and light themes**, a mobile layout, and no motion under
+- **Dark and light themes**, a mobile layout, automatic animation pause when
+  the browser tab is hidden (`visibilitychange`), and no motion under
   `prefers-reduced-motion`.
 - **Live updates** over Server-Sent Events, with automatic catch-up after a
   reconnect.

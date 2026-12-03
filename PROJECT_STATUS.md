@@ -226,7 +226,7 @@ Contract in `.impeccable/surfaces/`, system documented in `DESIGN.md`.
 - [x] Optional synthesised sound cues (off by default, remembered per browser)
 - [x] Reduced motion keeps expressions without movement; narrow screens drop subagent faces
 - [x] Reviewed by Gemini 4 Neon (server and dashboard), findings fixed
-- [ ] Phase 2: an "office" view with walking avatars, as a second view mode
+- [x] Phase 2: an "office" view with walking avatars, as a second view mode (Phase 14)
 
 ## Docs — Multi-agent demo (`docs/demo-multi-agent`)
 
@@ -238,3 +238,36 @@ Contract in `.impeccable/surfaces/`, system documented in `DESIGN.md`.
 - [x] `tests/test_demo.py`: end state of all three sessions, sessions overlap
 - [x] `docs/demo.gif` re-recorded from the script at normal speed (960 px,
       ~47 s, 1.1 MB); a first cut with four sessions was too busy
+
+## Phase 14 — Office view (`feat/office-view`)
+
+- [x] Accessible `Flow` | `Office` view switcher (`role="group"`, `aria-pressed`)
+      in the top bar, persisted in `localStorage` (`agent-monitor:view`)
+- [x] Both views share the top bar, attention chips, sound toggle, live status,
+      ARIA announcements, shortcuts (`w`, `f`, `j`/`k`, `Esc`), `At rest`, and
+      the `<dialog>` timeline
+- [x] Custom pixel-art SVG rooms (`.office-room`) with main desk, auxiliary
+      subagent desks, and office door (`shape-rendering="crispEdges"`,
+      `createElementNS` only, no external assets)
+- [x] Single-SVG `<g>` pose layers switched by CSS `[data-activity]` /
+      `[data-state="done"]` for all activities (`researching`, `coding`,
+      `running`, `thinking`, `delegating`, `working`, `waiting_input`, `stale`,
+      `ended`, `finished`, `idle`) without DOM rebuilds
+- [x] Shared detail speech bubble, turn strip, failure flinch, crossed visor
+      eyes, `"N failed"` badge (`main_failed_steps` on `AgentSummary`), and
+      clickable failure note
+- [x] Live-only SSE moments: `SubagentStart` walks in from the door,
+      `SubagentStop` walks to the main desk carrying a blank paper sheet
+      (triggering a green acknowledgment ring) and exits through the door
+      before folding past four done subagents (`+N done`), `Finished` lingers
+      5 s celebrating, and `Ended` turns off the lamp and walks out;
+      in-flight walkers clean up on reorder, collapse, view switch, and
+      animation cancel
+- [x] Performance and accessibility: `transform`/`opacity`-only animations,
+      infinite animations paused on hidden tab (`visibilitychange`),
+      `prefers-reduced-motion` static poses, WCAG AA contrast in dark and
+      light themes, dynamic drawer offset (`--topbar-height`), and responsive
+      390 px mobile layout with zero horizontal overflow
+- [x] Verified locally via headless Chrome CDP captures and read-only reviews
+      by Gemini 4 Neon (two intermediate passes) and Claude Opus 5.5 (final
+      pass, all findings verified and fixed)
